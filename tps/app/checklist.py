@@ -160,6 +160,20 @@ def checklist(sessao) -> list[dict]:
                          "verificação no fantoma e meça (gama)"))
         from tps.planejamento.vmat import LimitesVMAT
         lim = LimitesVMAT.da_maquina(getattr(s.maquina, "raw", None))
+        from tps.planejamento.vmat import verificar_entrega
+        prob, taxas, tempo = [], [], 0.0
+        for c in arcos:
+            if c.pontos_controle:
+                ent = verificar_entrega(c, s.maquina.colim, lim)
+                prob += ent["problemas"]
+                tempo += ent["tempo_s"]
+                if ent["taxa_min_um_min"] is not None:
+                    taxas.append(ent["taxa_min_um_min"])
+        out.append(_item("vmat_entrega", "VMAT: dentro dos limites da máquina (lâminas, UM/grau, taxa de dose)",
+                         "erro" if prob else "ok",
+                         ("; ".join(prob[:3]) + (f" (e mais {len(prob) - 3})" if len(prob) > 3 else "")) if prob else
+                         f"entrega estimada {tempo:.0f} s; menor taxa de dose {min(taxas) if taxas else 0:.1f} UM/min "
+                         f"(mínima da máquina {lim.taxa_dose_min_um_min:g})"))
         muitos = [f"{c.nome} {len(c.pontos_controle)}" for c in arcos
                   if c.pontos_controle and len(c.pontos_controle) > lim.max_pontos_arco]
         if muitos:

@@ -1,5 +1,6 @@
 """VMAT por geração de colunas e redução automática de dose: peças testadas isoladas (rápido). SRS-VMT-010."""
 import numpy as np
+import pytest
 
 from tps.planejamento import imrt as I
 from tps.planejamento import vmat as V
@@ -86,3 +87,43 @@ def test_overtravel_na_reparacao():
     b = np.full(40, 135.0)                          # pares fechados além do overtravel da lâmina A
     V.reparar(a, b, colim, -200.0, 200.0, np.zeros(40, bool))
     assert a.max() <= 125.0 + 1e-6 and np.all(b - a >= 5.0 - 1e-6)
+
+
+def test_verificar_entrega_taxa_minima_e_um_por_grau():
+    from tps.planejamento.modelo import Campo
+    colim = _colim(interdig=False)
+    lim = V.LimitesVMAT(taxa_dose_min_um_min=7.8125)
+    a = [-20.0] * 40
+    b = [20.0] * 40
+    longe_a, longe_b = [-110.0] * 40, [-70.0] * 40           # 90 mm de percurso: 4,5 s
+    def arco(mws, formas):
+        c = Campo("ARCO1", 180.0, 0.0, 0.0, (0.0, 0.0, 0.0))
+        c.arco_fim, c.sentido, c.mu = 186.0, "CW", 100.0
+        c.pontos_controle = [{"gantry": 180.0 + 2 * j, "mlc_a": fa, "mlc_b": fb, "jaw_x": [-120.0, 120.0],
+                              "jaw_y": [-200.0, 200.0], "mw": mw} for j, (mw, (fa, fb)) in enumerate(zip(mws, formas))]
+        return c
+    ok = V.verificar_entrega(arco([0.0, 0.4, 0.7, 1.0], [(a, b)] * 4), colim, lim)
+    assert ok["ok"] and ok["tempo_s"] > 0
+    # intervalo do meio: lâminas andam 90 mm (4,5 s) com 0,2 UM → 2,7 UM/min, abaixo da menor faixa do Precise
+    ruim = V.verificar_entrega(arco([0.0, 0.499, 0.501, 1.0], [(a, b), (a, b), (longe_a, longe_b), (longe_a, longe_b)]),
+                               colim, lim)
+    assert not ruim["ok"] and any("taxa mínima" in p for p in ruim["problemas"])
+    # o piso de UM corrige: com a UM do piso, a taxa fica na mínima
+    A = np.array([a, a, longe_a, longe_a])
+    B = np.array([b, b, longe_b, longe_b])
+    piso = V.piso_de_um(A, B, np.full(3, 2.0), lim)
+    assert piso[1] == pytest.approx(7.8125 * 4.5 / 60.0, rel=1e-6) and piso[0] == pytest.approx(0.2)
+    assert V.LimitesVMAT.da_maquina({"vmat": {"taxas_dose_discretas_um_min": [500, 7.8125]}}).taxa_dose_min_um_min == 7.8125
+
+
+def test_abertura_nao_fecha_par_que_nao_alcanca():
+    colim = _colim()
+    u = np.arange(-60.0, 60.0, 2.5) + 1.25
+    ab = np.zeros((40, len(u)), bool)
+    ab[14:26] = True
+    gm = np.full(ab.shape, 0.5)                              # nada compensa abrir: tudo quer fechar
+    # vizinhas no tempo: par 20 aberto de −40 a +40; as lâminas só andam 15 mm
+    fa = (np.full(40, -55.0), np.full(40, -25.0))
+    fb = (np.full(40, 25.0), np.full(40, 55.0))
+    a, b, abertos, preco = V._melhor_abertura(gm, ab, u, colim, -60.0, 60.0, fa, fb)
+    assert np.all(a[14:26] <= -25.0 + 1.3) and np.all(b[14:26] >= 25.0 - 1.3)      # ficou aberto no mínimo alcançável

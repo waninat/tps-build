@@ -45,6 +45,8 @@ vmat:                                 # limites usados na otimização e na esti
   deslocamento_max_mm_grau: 4.0       # percurso da lâmina por grau na otimização (≈ v_lâmina ÷ v_gantry ≈ 3,3)
   espacamento_cp_graus: 2.0           # entre pontos de controle (2°: melhor relação qualidade × tempo, 25/11/2026)
   max_pontos_arco: 360                # limite de pontos de controle por arco no Mosaiq/Integrity — CONFIRMAR
+  percurso_movimento_mm: 40.0         # VMAT novo: percurso máximo de uma lâmina entre duas aberturas paradas (2 s a 2 cm/s)
+  taxa_dose_min_um_min: 7.8125        # menor taxa com o feixe ligado (a menor faixa); o plano não pede menos que isso — CONFIRMAR
 cunha_motorizada: null                # fora do escopo: o serviço não usa cunha (field-in-field automático)
 dados_de_feixe:
   "6MV":
