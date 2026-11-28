@@ -125,6 +125,30 @@ def ler_plano(arquivo: Path) -> dict:
                   ssd_mm=ssd, mu=round(um.get(int(b.BeamNumber), 0.0), 1))
         principal = max(segs, key=lambda s: s["peso"])
         c.jaw_x, c.jaw_y, c.mlc_a, c.mlc_b = principal["jaw_x"], principal["jaw_y"], principal["mlc_a"], principal["mlc_b"]
+        # arco (VMAT / arco dinâmico): o gantry muda entre os pontos de controle
+        gs, g_at = [], g
+        for cp in cps:
+            if getattr(cp, "GantryAngle", None) is not None:
+                g_at = float(cp.GantryAngle)
+            gs.append(g_at)
+        sentido = str(getattr(cp0, "GantryRotationDirection", "NONE") or "NONE").upper()
+        if sentido in ("CW", "CC") and abs(gs[-1] - gs[0]) + sum(abs(b_ - a_) for a_, b_ in zip(gs, gs[1:])) > 1.0:
+            pcs = []
+            for (w_, f_), ga in zip(formas, gs):
+                fm = _forma(f_)
+                pcs.append({"gantry": round(ga, 2), "mlc_a": fm["mlc_a"], "mlc_b": fm["mlc_b"], "jaw_x": fm["jaw_x"],
+                            "jaw_y": fm["jaw_y"], "mw": w_ / final})
+            c.arco_fim, c.sentido, c.pontos_controle = gs[-1] % 360.0, sentido, pcs
+            A_ = np.array([q["mlc_a"] for q in pcs])
+            B_ = np.array([q["mlc_b"] for q in pcs])
+            c.mlc_a, c.mlc_b = A_.min(axis=0).tolist(), B_.max(axis=0).tolist()
+            c.jaw_y = [min(q["jaw_y"][0] for q in pcs), max(q["jaw_y"][1] for q in pcs)]
+            if all(q["jaw_x"] for q in pcs):
+                c.jaw_x = [min(q["jaw_x"][0] for q in pcs), max(q["jaw_x"][1] for q in pcs)]
+            c.peso = c.mu
+            campos.append(c)
+            c.descricao = str(getattr(b, "BeamDescription", "") or "")
+            continue
         if len(segs) > 1:
             c.segmentos = [{k: (list(v) if isinstance(v, (list, tuple)) else v) for k, v in s.items()} for s in segs]
         c.descricao = str(getattr(b, "BeamDescription", "") or "")
