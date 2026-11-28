@@ -1544,14 +1544,14 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
                                   mlc_a=(0.5 * (Ak[k][j] + Ak[k][j + 1])).tolist(),
                                   mlc_b=(0.5 * (Bk[k][j] + Bk[k][j + 1])).tolist()))
         am = amostrar(cs_l, rotulo, rapido=True)
-        return np.column_stack([fx * am[cs.nome] for cs in cs_l])
+        return np.column_stack([fx * am[cs.nome] for cs in cs_l]).astype(np.float64)
 
-    def otimizar_um_exata(M, w0):
+    def otimizar_um_exata(M, w0, maxiter=500):
         def obj_w(x):
             f, gD = custo(M @ x)
             return f, M.T @ gD
         return I._minimizar_al(obj_w, np.clip(w0, [b[0] for b in bnds_w], [b[1] for b in bnds_w]), bnds_w, custo,
-                               lambda x: M @ x, 4, 500)
+                               lambda x: M @ x, 4, maxiter)
 
     M = None
     if um_exata:
@@ -1597,7 +1597,7 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
                 return w_
             melhor_w, melhor_f = None, None
             for _ in range(7):
-                w_ = otimizar_um_exata(M_, w_)
+                w_ = otimizar_um_exata(M_, w_, 150)
                 r_, _ = I.homogeneidade((M_ @ w_)[i_alvo0])
                 if r_ <= razao_alvo:
                     if melhor_f is None or custo.fator_reducao > melhor_f:
