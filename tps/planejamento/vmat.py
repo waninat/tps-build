@@ -376,76 +376,110 @@ def _sequenciar_setor(Fc: np.ndarray, ab: np.ndarray, u: np.ndarray, n: int, sen
 
 # ------------------------------------------------------------------ modelo rápido por intervalo
 class ModeloIntervalos:
-    """Dose rápida de cada intervalo entre pontos de controle no seu próprio gantry:
-    D = correção + Σ_j UM_j · d_j · interp(G ∗ cobertura_j), d_j = dose/UM do campo aberto do setor nesse gantry
-    (motor CCC) e cobertura_j = fração de cada célula (par × coluna) aberta pela abertura média do intervalo. Fora da
-    abertura do setor a célula vale a vizinha de dentro (sem penumbra dupla, como no IMRT)."""
+    """Dose rápida de cada intervalo entre pontos de controle no seu próprio gantry.
+
+    Dentro do mapa de fluência do setor (pares × colunas):
+        D = UM · d0 · [T + (1 − T) · (Σ_k c_k · G_k ∗ cobertura + c_área · fração aberta)]
+    d0 = dose/UM do campo aberto do setor nesse gantry (motor CCC); cobertura = fração de cada célula aberta pela
+    abertura média do intervalo; G_0 = penumbra (gaussiano nas lâminas, média por célula entre os pares) e G_k>0 =
+    gaussianos largos (espalhamento: aberturas pequenas rendem menos que o campo aberto); T = transmissão do MLC.
+    Fora do mapa (fora do campo aberto) a dose é só espalhamento e fuga: D = UM · d0 · (c_fora · fração aberta + c_0).
+    Os coeficientes são ajustados à dose do motor (calibrar). Fora da abertura do setor a célula vale a vizinha de
+    dentro (sem penumbra dupla, como no IMRT)."""
 
     def __init__(self, arcos, mapas, abertos: list[Campo], d0: list[np.ndarray], grade, idx, sigma_px, posicao):
         self.mapas = mapas
         self.sigma = sigma_px
-        self.esp = 0.0                   # fração de espalhamento (kernel largo)
-        self.transm = 0.0                # transmissão do MLC: fora da abertura passa esta fração (dentro do jaw)
-        self.sigma2 = {}
+        self.transm = 0.0                # transmissão do MLC: fora da abertura passa esta fração (dentro do campo)
+        self.nucleos = [(None, 1.0)]     # [(alcance em mm ou None = penumbra, coeficiente)]
+        self.c_area = 0.0
+        self.c_fora = 0.0
+        self.c_fora0 = 0.0
         self.n = len(idx)
         self.corr = np.zeros(self.n)
-        self.perto = {}
+        self.perto, self.n_ab = {}, {}
         for nome, (u, v, ab) in mapas.items():
             _, (ii, jj) = distance_transform_edt(~ab, return_indices=True)
             self.perto[nome] = (ii * len(u) + jj).ravel()
+            self.n_ab[nome] = max(int(ab.sum()), 1)
         self.itens = []
         for k, arco in enumerate(arcos):
             for j, (o, s_nome) in enumerate(zip(arco["ofs_w"], arco["setor_int"])):
                 u, v, ab = mapas[s_nome]
                 i, j0, t, ok = I._raios(grade, idx, abertos[o], u, v, posicao)
-                dd = d0[o] * ok
-                sel = np.nonzero(dd > 1e-5 * max(float(dd.max()), 1e-30))[0].astype(np.int32)
+                lim_d = 1e-5 * max(float(d0[o].max()), 1e-30)
+                sel = np.nonzero(ok & (d0[o] > lim_d))[0].astype(np.int32)
+                selx = np.nonzero(~ok & (d0[o] > lim_d))[0].astype(np.int32)
                 k0 = (i * len(u) + j0)[sel].astype(np.int32)
-                self.itens.append((k, j, o, s_nome, sel, k0, t[sel].astype(np.float32), dd[sel].astype(np.float32)))
+                self.itens.append((k, j, o, s_nome, sel, k0, t[sel].astype(np.float32),
+                                   d0[o][sel].astype(np.float32), selx, d0[o][selx].astype(np.float32)))
 
     def espalhamento(self, fracao: float, alcance_mm: float) -> None:
-        """D ∝ (1−f)·G_σ ∗ cobertura + f·G_largo ∗ cobertura: com f > 0, aberturas pequenas recebem menos
-        espalhamento que o campo aberto em que d_j foi calculado."""
-        self.esp = float(fracao)
-        for nome, (u, v, ab) in self.mapas.items():
-            dv = float(np.mean(np.abs(np.diff(v)))) if len(v) > 1 else 5.0
-            self.sigma2[nome] = (alcance_mm / dv, alcance_mm / float(u[1] - u[0]))
+        """Um gaussiano largo só: D ∝ (1−f)·penumbra + f·G_largo."""
+        self.nucleos = [(None, 1.0 - float(fracao)), (float(alcance_mm), float(fracao))]
+
+    def _sig(self, s_nome, alcance_mm):
+        u, v, ab = self.mapas[s_nome]
+        dv = float(np.mean(np.abs(np.diff(v)))) if len(v) > 1 else 5.0
+        return (alcance_mm / dv, alcance_mm / float(u[1] - u[0]))
 
     def _borrar(self, x, s_nome):
-        y = I.borrar(x, self.sigma)
-        if self.esp > 0:
-            y = (1 - self.esp) * y + self.esp * gaussian_filter(x, self.sigma2[s_nome], mode="nearest")
-        return y
+        y = None
+        for alc, c in self.nucleos:
+            if c == 0.0:
+                continue
+            p = I.borrar(x, self.sigma) if alc is None else gaussian_filter(x, self._sig(s_nome, alc), mode="nearest")
+            y = c * p if y is None else y + c * p
+        return np.zeros_like(x) if y is None else y
+
+    def _valores(self, item, a, b):
+        """Fator de cada amostra (dentro e fora do mapa), cobertura e derivadas da abertura [a, b] no intervalo."""
+        (k, j, o, s_nome, sel, k0, t, dd, selx, ddx) = item
+        u, v, ab = self.mapas[s_nome]
+        m, da, db = I._cobertura(a, b, u, u[1] - u[0])
+        Fe = self._borrar(m.ravel()[self.perto[s_nome]].reshape(m.shape), s_nome).ravel()
+        k1 = np.minimum(k0 + 1, m.size - 1)
+        fa = float((m * ab).sum()) / self.n_ab[s_nome]
+        val = self.transm + (1.0 - self.transm) * ((1 - t) * Fe[k0] + t * Fe[k1] + self.c_area * fa)
+        valx = self.c_fora * fa + self.c_fora0
+        return val, valx, m, da, db, k1
+
+    def _mapa(self, item, gx, gxx, shape, k1):
+        """∂/∂cobertura de cada célula, dados os gradientes por amostra já multiplicados pela dose aberta."""
+        (k, j, o, s_nome, sel, k0, t, dd, selx, ddx) = item
+        nn = shape[0] * shape[1]
+        ab = self.mapas[s_nome][2]
+        ge = np.bincount(k0, gx * (1 - t), nn) + np.bincount(k1, gx * t, nn)
+        ge = self._borrar(ge.reshape(shape), s_nome).ravel()
+        gm = np.bincount(self.perto[s_nome], ge, nn).reshape(shape)
+        g_area = (self.c_area * float(gx.sum()) + (self.c_fora * float(gxx.sum()) if len(gxx) else 0.0)) / self.n_ab[s_nome]
+        return gm + g_area * ab
 
     def avaliar(self, Ak, Bk, w, custo=None):
         """(custo, gA, gB, gw, D); sem custo devolve só a dose."""
         D = self.corr.copy()
         cache = []
-        for (k, j, o, s_nome, sel, k0, t, dd) in self.itens:
-            u, v, ab = self.mapas[s_nome]
+        for item in self.itens:
+            (k, j, o, s_nome, sel, k0, t, dd, selx, ddx) = item
             a = 0.5 * (Ak[k][j] + Ak[k][j + 1])
             b = 0.5 * (Bk[k][j] + Bk[k][j + 1])
-            m, da, db = I._cobertura(a, b, u, u[1] - u[0])
-            nn = m.size
-            Fe = self._borrar(m.ravel()[self.perto[s_nome]].reshape(m.shape), s_nome).ravel()
-            k1 = np.minimum(k0 + 1, nn - 1)
-            val = self.transm + (1.0 - self.transm) * ((1 - t) * Fe[k0] + t * Fe[k1])
+            val, valx, m, da, db, k1 = self._valores(item, a, b)
             D[sel] += w[o] * dd * val
-            cache.append((da, db, val, k1, m.shape))
+            if len(selx):
+                D[selx] += w[o] * ddx * valx
+            cache.append((da, db, val, valx, k1, m.shape))
         if custo is None:
             return D
         f, gD = custo(D)
         gw = np.zeros(len(w))
         gA = [np.zeros_like(A) for A in Ak]
         gB = [np.zeros_like(B) for B in Bk]
-        for (k, j, o, s_nome, sel, k0, t, dd), (da, db, val, k1, shape) in zip(self.itens, cache):
+        for item, (da, db, val, valx, k1, shape) in zip(self.itens, cache):
+            (k, j, o, s_nome, sel, k0, t, dd, selx, ddx) = item
             gx = gD[sel] * dd
-            gw[o] = float(gx @ val)
-            nn = shape[0] * shape[1]
-            wt = w[o] * (1.0 - self.transm)
-            ge = np.bincount(k0, wt * gx * (1 - t), nn) + np.bincount(k1, wt * gx * t, nn)
-            ge = self._borrar(ge.reshape(shape), s_nome).ravel()
-            gm = np.bincount(self.perto[s_nome], ge, nn).reshape(shape)
+            gxx = gD[selx] * ddx
+            gw[o] = float(gx @ val) + float(gxx.sum()) * valx
+            gm = self._mapa(item, w[o] * (1.0 - self.transm) * gx, w[o] * gxx, shape, k1)
             ga = 0.5 * (gm * da).sum(axis=1)
             gb = 0.5 * (gm * db).sum(axis=1)
             gA[k][j] += ga
@@ -454,27 +488,65 @@ class ModeloIntervalos:
             gB[k][j + 1] += gb
         return f, gA, gB, gw, D
 
+    def calibrar(self, doses_motor: dict, Ak, Bk, alcances=(15.0, 60.0)) -> dict:
+        """Ajusta os coeficientes do modelo (mínimos quadrados não negativos) à dose do motor de alguns intervalos.
+        doses_motor: {índice do item → dose por UM do motor em todas as amostras}. Devolve o resumo do ajuste."""
+        from scipy.optimize import nnls
+        A_in, y_in, A_out, y_out = [], [], [], []
+        for n, e in doses_motor.items():
+            (k, j, o, s_nome, sel, k0, t, dd, selx, ddx) = self.itens[n]
+            u, v, ab = self.mapas[s_nome]
+            a = 0.5 * (Ak[k][j] + Ak[k][j + 1])
+            b = 0.5 * (Bk[k][j] + Bk[k][j + 1])
+            m, _, _ = I._cobertura(a, b, u, u[1] - u[0])
+            x = m.ravel()[self.perto[s_nome]].reshape(m.shape)
+            k1 = np.minimum(k0 + 1, m.size - 1)
+            fa = float((m * ab).sum()) / self.n_ab[s_nome]
+            cols = []
+            for alc in (None,) + tuple(alcances):
+                Fe = (I.borrar(x, self.sigma) if alc is None
+                      else gaussian_filter(x, self._sig(s_nome, alc), mode="nearest")).ravel()
+                cols.append(dd * ((1 - t) * Fe[k0] + t * Fe[k1]))
+            cols += [dd * fa, dd.astype(float)]
+            passo = max(1, len(sel) // 4000)
+            A_in.append(np.column_stack(cols)[::passo])
+            y_in.append(np.asarray(e, float)[sel][::passo])
+            if len(selx):
+                px = max(1, len(selx) // 2000)
+                A_out.append(np.column_stack([ddx * fa, ddx.astype(float)])[::px])
+                y_out.append(np.asarray(e, float)[selx][::px])
+        c, _ = nnls(np.vstack(A_in), np.concatenate(y_in))
+        T = float(min(c[-1], 0.2))
+        esc = 1.0 / max(1.0 - T, 1e-6)
+        self.transm = T
+        self.nucleos = [(None, float(c[0]) * esc)] + [(float(al), float(ck) * esc) for al, ck in zip(alcances, c[1:-2])]
+        self.c_area = float(c[-2]) * esc
+        if A_out:
+            co, _ = nnls(np.vstack(A_out), np.concatenate(y_out))
+            self.c_fora, self.c_fora0 = float(co[0]), float(co[1])
+        return {"penumbra": round(self.nucleos[0][1], 3),
+                "largos": [(al, round(ck, 3)) for al, ck in self.nucleos[1:]], "area": round(self.c_area, 3),
+                "transmissao": round(T, 4), "fora": [round(self.c_fora, 4), round(self.c_fora0, 5)]}
 
     # ---- geração por colunas: dose e preço de uma abertura estática no intervalo
-    def coluna(self, n_item: int, a: np.ndarray, b: np.ndarray):
-        """(índices das amostras, dose por UM ali) da abertura [a, b] parada no intervalo."""
-        (k, j, o, s_nome, sel, k0, t, dd) = self.itens[n_item]
-        u, v, ab = self.mapas[s_nome]
-        m, _, _ = I._cobertura(a, b, u, u[1] - u[0])
-        Fe = self._borrar(m.ravel()[self.perto[s_nome]].reshape(m.shape), s_nome).ravel()
-        k1 = np.minimum(k0 + 1, m.size - 1)
-        return sel, dd * (self.transm + (1.0 - self.transm) * ((1 - t) * Fe[k0] + t * Fe[k1]))
+    def coluna(self, n_item: int, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        """Dose por UM, em todas as amostras, da abertura [a, b] parada no intervalo."""
+        item = self.itens[n_item]
+        (k, j, o, s_nome, sel, k0, t, dd, selx, ddx) = item
+        val, valx, _, _, _, _ = self._valores(item, a, b)
+        c = np.zeros(self.n, np.float32)
+        c[sel] = dd * val
+        if len(selx):
+            c[selx] = ddx * valx
+        return c
 
     def mapa_preco(self, n_item: int, gD: np.ndarray) -> np.ndarray:
         """∂custo/∂(cobertura de cada célula) por UM no intervalo: negativo = abrir ali melhora o plano."""
-        (k, j, o, s_nome, sel, k0, t, dd) = self.itens[n_item]
-        u, v, ab = self.mapas[s_nome]
-        nn = ab.size
-        gx = gD[sel] * dd * (1.0 - self.transm)
-        k1 = np.minimum(k0 + 1, nn - 1)
-        ge = np.bincount(k0, gx * (1 - t), nn) + np.bincount(k1, gx * t, nn)
-        ge = self._borrar(ge.reshape(ab.shape), s_nome).ravel()
-        return np.bincount(self.perto[s_nome], ge, nn).reshape(ab.shape)
+        item = self.itens[n_item]
+        (k, j, o, s_nome, sel, k0, t, dd, selx, ddx) = item
+        shape = self.mapas[s_nome][2].shape
+        k1 = np.minimum(k0 + 1, shape[0] * shape[1] - 1)
+        return self._mapa(item, (1.0 - self.transm) * gD[sel] * dd, gD[selx] * ddx, shape, k1)
 
 
 def _melhor_abertura(gm: np.ndarray, ab: np.ndarray, u: np.ndarray, colim: Colimacao, lo: float, hi: float,
@@ -559,50 +631,93 @@ def _melhor_abertura(gm: np.ndarray, ab: np.ndarray, u: np.ndarray, colim: Colim
     return a, b, abertos, preco
 
 
+def _interpolar_pontos(n_cp: int, chaves: list[int]) -> np.ndarray:
+    """Matriz [n_cp, n_chaves]: cada ponto de controle é a interpolação linear dos dois pontos-chave vizinhos (é assim
+    que o acelerador move as lâminas entre os pontos)."""
+    ch = np.asarray(chaves, int)
+    W = np.zeros((n_cp, len(ch)))
+    for q in range(n_cp):
+        r = int(np.searchsorted(ch, q, side="right")) - 1
+        r = min(max(r, 0), len(ch) - 1)
+        if ch[r] == q or r == len(ch) - 1:
+            W[q, r] = 1.0
+        else:
+            t = (q - ch[r]) / float(ch[r + 1] - ch[r])
+            W[q, r], W[q, r + 1] = 1.0 - t, t
+    return W
+
+
 def gerar_por_colunas(arcos, modelo: "ModeloIntervalos", custo, colim: Colimacao, lim: LimitesVMAT, limites_x,
-                      por_passo: int = 6, folga_vel: float = 1.0, aviso=None, iter_mestre: int = 20):
-    """Arcos por geração de colunas (Peng et al. 2012; Men et al. 2010): começa sem aberturas e, a cada passo, entra
-    nos intervalos ainda vazios a abertura de menor preço (a que mais reduz o custo por UM — o mesmo custo do resto
-    da otimização), já respeitando o percurso das lâminas até os intervalos vizinhos definidos; depois as UM de
-    todas as aberturas são reotimizadas (problema mestre). Cada abertura nasce no seu próprio gantry: não há a
-    perda de projetar a fluência de um setor largo. Devolve (A, B por arco [n_pontos, pares], UM por intervalo)."""
-    n_it = len(modelo.itens)
+                      por_passo: int = 3, folga_vel: float = 1.0, aviso=None, iter_mestre: int = 25,
+                      agrupar: str = "segurar"):
+    """Aberturas dos arcos por geração de colunas (Peng et al. 2012; Men et al. 2010).
+
+    agrupar = "segurar" (padrão): uma abertura a cada dois intervalos — fica parada num intervalo (dois pontos de
+    controle iguais: o motor e o acelerador entregam exatamente essa abertura no gantry dela) e as lâminas andam até
+    a seguinte no intervalo vizinho, com a UM mínima. "setor": uma abertura por setor, que vira um ponto-chave no meio
+    do setor, com as lâminas interpoladas entre os pontos-chave (para a resolução progressiva).
+
+    Começa sem aberturas; a cada passo entra, nos setores ainda vazios, a abertura de menor preço — a que mais reduz
+    o custo por UM, com o mesmo custo do resto da otimização — já respeitando o percurso das lâminas até os setores
+    vizinhos definidos; depois as UM de todas as aberturas são reotimizadas (problema mestre). A dose de uma abertura
+    é a soma dos intervalos do setor, cada um no seu gantry (sem a perda de projetar a fluência do meio do setor).
+    Cada abertura vira um ponto-chave no meio do setor; entre os pontos-chave as lâminas são interpoladas.
+    Devolve (A, B por arco [n_pontos, pares], UM por intervalo, custo no modelo, pontos-chave por arco)."""
     n_s = modelo.n
-    C = np.zeros((n_s, n_it), np.float32)
-    ocupado = np.zeros(n_it, bool)
-    y = np.zeros(n_it)
-    ap_a = [None] * n_it
-    ap_b = [None] * n_it
-    # itens por arco, na ordem do gantry
     por_arco = {}
     for n, it in enumerate(modelo.itens):
         por_arco.setdefault(it[0], []).append(n)
-    pos = {n: (k, q) for k, ns in por_arco.items() for q, n in enumerate(ns)}
+    grupos = []                                               # (arco, itens, centro em intervalos)
+    for k, arco in enumerate(arcos):
+        ns = por_arco[k]
+        if agrupar == "segurar":
+            for j in range(0, len(ns), 2):
+                grupos.append((k, [ns[j]], j + 0.5))
+        else:
+            for s0, s1, _cs in arco["setores"]:
+                grupos.append((k, ns[s0:s1], 0.5 * (s0 + s1)))
+    n_g = len(grupos)
+    C = np.zeros((n_s, n_g), np.float32)
+    ocupado = np.zeros(n_g, bool)
+    y = np.zeros(n_g)
+    ap_a = [None] * n_g
+    ap_b = [None] * n_g
+    do_arco = {k: [q for q, gq in enumerate(grupos) if gq[0] == k] for k in por_arco}
+    ordem = {q: (k, r) for k, qs in do_arco.items() for r, q in enumerate(qs)}
     passo_ang = {k: float(np.mean(arcos[k]["dtheta"])) for k in por_arco}
 
-    def faixas_de(n):
-        k, q = pos[n]
-        ns = por_arco[k]
+    def faixas_de(q):
+        k, r = ordem[q]
+        qs = do_arco[k]
         d1 = lim.deslocamento_max_mm_grau * passo_ang[k] * folga_vel
         fa = fb = None
         for sentido in (-1, 1):
-            r = q + sentido
-            while 0 <= r < len(ns) and not ocupado[ns[r]]:
-                r += sentido
-            if 0 <= r < len(ns):
-                m_ = ns[r]
-                d = d1 * abs(r - q)
+            t = r + sentido
+            while 0 <= t < len(qs) and not ocupado[qs[t]]:
+                t += sentido
+            if 0 <= t < len(qs):
+                m_ = qs[t]
+                d = d1 * abs(grupos[m_][2] - grupos[q][2])
                 la, ha, lb, hb = ap_a[m_] - d, ap_a[m_] + d, ap_b[m_] - d, ap_b[m_] + d
                 fa = (la, ha) if fa is None else (np.maximum(fa[0], la), np.minimum(fa[1], ha))
                 fb = (lb, hb) if fb is None else (np.maximum(fb[0], lb), np.minimum(fb[1], hb))
         return fa, fb
 
-    def precificar(n, gD):
-        k = modelo.itens[n][0]
-        u, v, ab = modelo.mapas[modelo.itens[n][3]]
+    def precificar(q, gD):
+        k, itens_q, _ = grupos[q]
+        u, v, ab = modelo.mapas[modelo.itens[itens_q[0]][3]]
         lo, hi = limites_x[k]
-        fa, fb = faixas_de(n)
-        return _melhor_abertura(modelo.mapa_preco(n, gD), ab, u, colim, lo, hi, fa, fb)
+        fa, fb = faixas_de(q)
+        amostra = itens_q if len(itens_q) <= 4 else [itens_q[int(round(t))] for t in
+                                                      np.linspace(0, len(itens_q) - 1, 4)]
+        gm = sum(modelo.mapa_preco(n, gD) for n in amostra) / len(amostra)
+        return _melhor_abertura(gm, ab, u, colim, lo, hi, fa, fb)
+
+    def coluna(q, a, b):
+        c = np.zeros(n_s, np.float32)
+        for n in grupos[q][1]:
+            c += modelo.coluna(n, a, b)
+        return c / len(grupos[q][1])
 
     def mestre(maxiter):
         occ = np.nonzero(ocupado)[0]
@@ -617,75 +732,174 @@ def gerar_por_colunas(arcos, modelo: "ModeloIntervalos", custo, colim: Colimacao
         return Co @ r.x
 
     D = np.zeros(n_s)
-    passo = 0
     while not ocupado.all():
-        passo += 1
         _, gD = custo(D)
-        livres_ = np.nonzero(~ocupado)[0]
-        cand = []
-        for n in livres_:
-            a, b, abertos, preco = precificar(n, gD)
-            cand.append((preco, n))
-        cand.sort()
+        cand = sorted((precificar(q, gD)[3], q) for q in np.nonzero(~ocupado)[0])
         melhor_preco = cand[0][0]
         entrou = 0
         # nesta rodada entram os de melhor preço; cada um é reavaliado com os que acabaram de entrar como vizinhos
         quota = por_passo if ocupado.any() else max(por_passo, 2 * len(por_arco))
         y_medio = float(y[ocupado].mean()) if ocupado.any() else 1.0
-        for preco0, n in cand:
+        for preco0, q in cand:
             if entrou >= quota:
                 break
             if entrou and preco0 > 0.3 * melhor_preco and melhor_preco < 0:
                 break
-            a, b, abertos, preco = precificar(n, gD)
-            sel, col = modelo.coluna(n, a, b)
-            C[:, n] = 0.0
-            C[sel, n] = col
-            ap_a[n], ap_b[n] = a, b
-            ocupado[n] = True
-            y[n] = 0.1 * y_medio if preco < 0 else 0.0
+            a, b, abertos, preco = precificar(q, gD)
+            C[:, q] = coluna(q, a, b)
+            ap_a[q], ap_b[q] = a, b
+            ocupado[q] = True
+            y[q] = 0.1 * y_medio if preco < 0 else 0.0
             entrou += 1
         D = mestre(iter_mestre)
-        if aviso and (passo % 5 == 0 or ocupado.all()):
-            aviso(f"Gerando os arcos: {int(ocupado.sum())}/{n_it} aberturas, custo {custo(D)[0]:.4f}")
-    D = mestre(150)
-    # pontos de controle: a abertura do intervalo é a média dos dois pontos vizinhos
-    Acp, Bcp = [], []
-    w = np.zeros(n_it)
-    for k, ns in sorted(por_arco.items()):
+        if aviso and (ocupado.all() or int(ocupado.sum()) % 30 < por_passo):
+            aviso(f"Gerando os arcos: {int(ocupado.sum())}/{n_g} aberturas, custo {custo(D)[0]:.4f}")
+    D = mestre(200)
+    Acp, Bcp, chaves = [], [], []
+    w = np.zeros(len(modelo.itens))
+    for k in sorted(por_arco) if agrupar == "segurar" else ():
+        ns = por_arco[k]
         N = len(ns)
         A = np.zeros((N + 1, colim.n_pares))
         B = np.zeros((N + 1, colim.n_pares))
-        for q in range(N + 1):
-            e, d = ns[max(q - 1, 0)], ns[min(q, N - 1)]
-            A[q], B[q] = 0.5 * (ap_a[e] + ap_a[d]), 0.5 * (ap_b[e] + ap_b[d])
+        um_min = lim.um_por_grau_min * np.asarray(arcos[k]["dtheta"])
+        for r, q in enumerate(do_arco[k]):
+            j = 2 * r
+            A[j], B[j] = ap_a[q], ap_b[q]
+            A[min(j + 1, N)], B[min(j + 1, N)] = ap_a[q], ap_b[q]
+            w[modelo.itens[ns[j]][2]] = max(float(y[q]), float(um_min[j]))
+            if j + 1 < N:
+                w[modelo.itens[ns[j + 1]][2]] = float(um_min[j + 1])        # intervalo de movimento: UM mínima
+        if N % 2 == 0:
+            A[N], B[N] = A[N - 1], B[N - 1]
         Acp.append(A)
         Bcp.append(B)
-        for q, n in enumerate(ns):
-            w[modelo.itens[n][2]] = y[n]
-    return Acp, Bcp, w, float(custo(D)[0])
+        chaves.append(list(range(N + 1)))
+    for k in sorted(por_arco) if agrupar != "segurar" else ():
+        N = len(por_arco[k])
+        qs = do_arco[k]
+        ch = sorted({0, N} | {int(round(grupos[q][2])) for q in qs})
+        Ka = np.zeros((len(ch), colim.n_pares))
+        Kb = np.zeros((len(ch), colim.n_pares))
+        for r, cp in enumerate(ch):
+            q = min(qs, key=lambda t: abs(grupos[t][2] - cp))          # pontas: a abertura do setor mais próximo
+            Ka[r], Kb[r] = ap_a[q], ap_b[q]
+        W = _interpolar_pontos(N + 1, ch)
+        Acp.append(W @ Ka)
+        Bcp.append(W @ Kb)
+        chaves.append(ch)
+        for q in qs:
+            for n in grupos[q][1]:
+                w[modelo.itens[n][2]] = y[q] / len(grupos[q][1])
+    return Acp, Bcp, w, float(custo(D)[0]), chaves
+
+
+def refinar_por_colunas(arcos, modelo: "ModeloIntervalos", custo, colim: Colimacao, lim: LimitesVMAT, limites_x,
+                        Acp, Bcp, w, M: np.ndarray, motor, varreduras: int = 1, aviso=None, iter_mestre: int = 6,
+                        tempo_max_s: float | None = None):
+    """Refina as aberturas paradas (arcos de gerar_por_colunas com agrupar="segurar") com a dose EXATA do motor.
+
+    Uma abertura por vez: tira a dose dela, calcula no modelo o mapa de preços do que falta e gera a melhor abertura
+    para aquele gantry (respeitando o percurso até as vizinhas); a dose da candidata vem do motor
+    (motor(k, j, a, b) → dose por UM nas amostras) e as UM de todos os intervalos são reotimizadas com a matriz
+    exata M. A candidata só fica se o custo cair — o modelo só propõe, quem decide é o motor, então o custo nunca
+    sobe. Devolve (Acp, Bcp, w, M, custo final, trocas aceitas)."""
+    t0 = time.time()
+    por_arco = {}
+    for n, it in enumerate(modelo.itens):
+        por_arco.setdefault(it[0], []).append(n)
+    bw = np.concatenate([np.column_stack([lim.um_por_grau_min * a_["dtheta"], lim.um_por_grau_max * a_["dtheta"]])
+                         for a_ in arcos])
+    bnds = [(float(lo_), float(hi_)) for lo_, hi_ in bw]
+    w = np.clip(np.asarray(w, float), bw[:, 0], bw[:, 1])
+    M = np.ascontiguousarray(M, dtype=np.float32)
+
+    def mestre(w0, maxiter):
+        def fun(x):
+            f, gD = custo(M @ x)
+            return f, M.T @ gD
+        r = minimize(fun, w0, jac=True, method="L-BFGS-B", bounds=bnds,
+                     options={"maxiter": maxiter, "ftol": 1e-12, "gtol": 1e-10})
+        return r.x, float(r.fun)
+
+    f_atual = float(custo(M @ w)[0])
+    aceitas = 0
+    slots = []
+    for k, ns in sorted(por_arco.items()):
+        N = len(ns)
+        for j in range(0, N, 2):
+            if j + 1 <= N and np.allclose(Acp[k][j], Acp[k][j + 1]) and np.allclose(Bcp[k][j], Bcp[k][j + 1]):
+                slots.append((k, j, ns[j]))
+    d2 = {k: 2.0 * lim.deslocamento_max_mm_grau * float(np.mean(arcos[k]["dtheta"])) for k in por_arco}
+    for v in range(varreduras):
+        # primeiro as aberturas com mais UM (as que mais pesam no plano)
+        ordem = sorted(slots, key=lambda t: -w[modelo.itens[t[2]][2]])
+        for cont, (k, j, n) in enumerate(ordem):
+            if tempo_max_s is not None and time.time() - t0 > tempo_max_s:
+                break
+            o = modelo.itens[n][2]
+            N = Acp[k].shape[0] - 1
+            D_sem = M @ w - w[o] * M[:, o]
+            _, gD = custo(D_sem)
+            fa = fb = None
+            for jv in (j - 2, j + 2):
+                if 0 <= jv <= N - 1:
+                    la, ha = Acp[k][jv] - d2[k], Acp[k][jv] + d2[k]
+                    lb, hb = Bcp[k][jv] - d2[k], Bcp[k][jv] + d2[k]
+                    fa = (la, ha) if fa is None else (np.maximum(fa[0], la), np.minimum(fa[1], ha))
+                    fb = (lb, hb) if fb is None else (np.maximum(fb[0], lb), np.minimum(fb[1], hb))
+            u, _v, ab = modelo.mapas[modelo.itens[n][3]]
+            lo, hi = limites_x[k]
+            a, b, abertos, preco = _melhor_abertura(modelo.mapa_preco(n, gD), ab, u, colim, lo, hi, fa, fb)
+            if preco >= 0 or (np.abs(a - Acp[k][j]).max() < 2.0 and np.abs(b - Bcp[k][j]).max() < 2.0):
+                continue
+            col_velha = M[:, o].copy()
+            M[:, o] = motor(k, j, a, b)
+            w_teste = w.copy()
+            w_teste[o] = max(w[o], 0.5 * float(np.mean(w)))
+            w_novo, f_novo = mestre(w_teste, iter_mestre)
+            if f_novo < f_atual * (1.0 - 1e-4):
+                w, f_atual = w_novo, f_novo
+                Acp[k][j], Bcp[k][j] = a, b
+                Acp[k][min(j + 1, N)], Bcp[k][min(j + 1, N)] = a, b
+                aceitas += 1
+            else:
+                M[:, o] = col_velha
+            if aviso and cont % 30 == 29:
+                aviso(f"Refinando as aberturas com o motor (varredura {v + 1}/{varreduras}): {cont + 1}/{len(ordem)}, "
+                      f"{aceitas} trocas, custo {f_atual:.4f}")
+    w, f_atual = mestre(w, 150)
+    return Acp, Bcp, w, M, f_atual, aceitas
 
 
 def otimizar_pontos(arcos, Acp, Bcp, w, modelo: ModeloIntervalos, custo, colim, lim: LimitesVMAT, linhas_arco,
-                    limites_x, faixas=None, maxiter: int = 120, passo_mm: float = 10.0):
-    """Posições das lâminas em todos os pontos de controle e UM dos intervalos juntos, no modelo rápido por intervalo
-    calibrado pela dose real, numa região de confiança de ±passo_mm. Penalidades: gap, (MLCi) interdigitação e
-    percurso por grau acima do limite (que só alonga a entrega)."""
+                    limites_x, faixas=None, maxiter: int = 120, passo_mm: float = 10.0, chaves: list | None = None,
+                    suavidade_mm: float = 20.0):
+    """Posições das lâminas nos pontos de controle e UM dos intervalos juntos, no modelo rápido por intervalo
+    (calibrado pela dose do motor), numa região de confiança de ±passo_mm.
+
+    chaves: por arco, os índices dos pontos-chave — só eles são variáveis; os outros pontos são a interpolação linear
+    dos vizinhos (resolução progressiva: poucos pontos-chave primeiro, depois mais). None = todos os pontos.
+    Penalidades: gap, (MLCi) interdigitação, percurso por grau acima do limite (que só alonga a entrega) e dentes
+    entre pares vizinhos acima de suavidade_mm (aberturas recortadas rendem menos do que o modelo prevê)."""
     g = colim.gap_minimo_mm
     interdig = getattr(colim, "interdigitacao", True)
-    lay = []                                                  # por arco: (ofs, n_cp, nL)
+    lay = []                                                  # por arco: (ofs, n_chaves, nL)
+    Ws = []
     x0, bnds = [], []
     for k in range(len(arcos)):
         L = linhas_arco[k]
         ncp = Acp[k].shape[0]
-        lay.append((len(x0), ncp, len(L)))
+        ch = list(range(ncp)) if chaves is None else list(chaves[k])
+        Ws.append(None if chaves is None else _interpolar_pontos(ncp, ch))
+        lay.append((len(x0), len(ch), len(L)))
         lo, hi = limites_x[k]
-        blk = np.stack([Acp[k][:, L], Bcp[k][:, L]], axis=-1).ravel()
+        blk = np.stack([Acp[k][ch][:, L], Bcp[k][ch][:, L]], axis=-1).ravel()
         x0 += blk.tolist()
         if faixas is None:
-            bnds += [(lo, hi - g), (lo + g, hi)] * (ncp * len(L))
+            bnds += [(lo, hi - g), (lo + g, hi)] * (len(ch) * len(L))
         else:
-            for j in range(ncp):
+            for j in ch:
                 for i in L:
                     e = faixas[k][j, i]
                     if np.isnan(e[0]):                       # par fechado neste setor: parado
@@ -703,14 +917,19 @@ def otimizar_pontos(arcos, Acp, Bcp, w, modelo: ModeloIntervalos, custo, colim, 
             bnds.append((lim.um_por_grau_min * dg, lim.um_por_grau_max * dg))
     x0 = np.clip(x0, [b[0] for b in bnds], [b[1] if b[1] is not None else np.inf for b in bnds])
     rho = 1e-2
+    rho_s = 2e-5
 
     def desempacotar(x):
         Ak, Bk = [], []
-        for k, (o, ncp, nL) in enumerate(lay):
-            blk = x[o:o + 2 * ncp * nL].reshape(ncp, nL, 2)
+        for k, (o, nch, nL) in enumerate(lay):
+            blk = x[o:o + 2 * nch * nL].reshape(nch, nL, 2)
             A, B = Acp[k].copy(), Bcp[k].copy()
-            A[:, linhas_arco[k]] = blk[..., 0]
-            B[:, linhas_arco[k]] = blk[..., 1]
+            if Ws[k] is None:
+                A[:, linhas_arco[k]] = blk[..., 0]
+                B[:, linhas_arco[k]] = blk[..., 1]
+            else:
+                A[:, linhas_arco[k]] = Ws[k] @ blk[..., 0]
+                B[:, linhas_arco[k]] = Ws[k] @ blk[..., 1]
             Ak.append(A)
             Bk.append(B)
         return Ak, Bk
@@ -732,13 +951,22 @@ def otimizar_pontos(arcos, Acp, Bcp, w, modelo: ModeloIntervalos, custo, colim, 
             pen += float((e * e).sum())
             pA += 2 * e
             pB -= 2 * e
-            if not interdig and len(L) > 1:                                  # MLCi
-                viz = np.nonzero(np.diff(L) == 1)[0]
+            viz = np.nonzero(np.diff(L) == 1)[0] if len(L) > 1 else np.zeros(0, int)
+            if not interdig and len(viz):                                    # MLCi
                 for j0, j1 in ((viz, viz + 1), (viz + 1, viz)):
                     e2 = np.maximum(A[:, j0] - B[:, j1] + g, 0.0)
                     pen += float((e2 * e2).sum())
                     pA[:, j0] += 2 * e2
                     pB[:, j1] -= 2 * e2
+            if len(viz) and suavidade_mm > 0:                                # dentes entre pares vizinhos abertos
+                ab_ = (B - A) > g + 1.0
+                amb = ab_[:, viz] & ab_[:, viz + 1]
+                for M, pM in ((A, pA), (B, pB)):
+                    d = (M[:, viz + 1] - M[:, viz]) * amb
+                    ex = np.maximum(np.abs(d) - suavidade_mm, 0.0) * np.sign(d)
+                    pen += (rho_s / rho) * float((ex * ex).sum())
+                    pM[:, viz + 1] += 2 * (rho_s / rho) * ex
+                    pM[:, viz] -= 2 * (rho_s / rho) * ex
             dmax = lim.deslocamento_max_mm_grau * np.asarray(arco["dtheta"])[:, None]
             for M, pM in ((A, pA), (B, pB)):                                  # percurso por grau
                 d = np.diff(M, axis=0)
@@ -746,8 +974,11 @@ def otimizar_pontos(arcos, Acp, Bcp, w, modelo: ModeloIntervalos, custo, colim, 
                 pen += float((ex * ex).sum())
                 pM[1:] += 2 * ex
                 pM[:-1] -= 2 * ex
-            o, ncp, nL = lay[k]
-            gx[o:o + 2 * ncp * nL] = np.stack([gA[k] + rho * pA, gB[k] + rho * pB], axis=-1).ravel()
+            o, nch, nL = lay[k]
+            GA, GB = gA[k] + rho * pA, gB[k] + rho * pB
+            if Ws[k] is not None:
+                GA, GB = Ws[k].T @ GA, Ws[k].T @ GB
+            gx[o:o + 2 * nch * nL] = np.stack([GA, GB], axis=-1).ravel()
         return f + rho * pen, gx
 
     r = minimize(fun, x0, jac=True, method="L-BFGS-B", bounds=bnds,
@@ -788,7 +1019,7 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
                   espacamento_cp_graus: float | None = None, segurar: bool = False, um_exata: bool = True,
                   dinamico: bool = True, folga: float = 0.35,
                   reduzir: list | None = None, nucleo: np.ndarray | None = None, razao_alvo: float = 1.055,
-                  aperto_queda: float = 1.0, peso_faixa: float = 3.0, metodo: str = "colunas", _so_sequenciar: bool = False, _diag: dict | None = None) -> ResultadoVMAT:
+                  aperto_queda: float = 1.0, peso_faixa: float = 3.0, metodo: str = "colunas", iter_nivel: int = 60, progressivo: bool = False, _so_sequenciar: bool = False, _diag: dict | None = None) -> ResultadoVMAT:
     """Otimiza os arcos do plano (campos com arco_fim/sentido). objetivos: imrt.Objetivo. evitar: [(nome, máscara,
     modo)]; flash_mm > 0 liga o auto-flash.
     reduzir: [(nome, máscara, peso)] — órgãos em que a dose é empurrada para o mais baixo possível (redução
@@ -1030,9 +1261,38 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
     Fquant, Fslot, _dump = np.zeros(mod.n), np.zeros(mod.n), []
     if metodo == "colunas":
         # ---- 2. arcos por geração de colunas (cada abertura no seu gantry, com o custo completo)
-        modelo_cp.espalhamento(0.2, 60.0)
-        Acp, Bcp, w, f_cg = gerar_por_colunas(arcos, modelo_cp, custo, colim, lim, limites_x, aviso=aviso)
+        # aberturas iniciais por setor com coeficientes típicos; a dose do motor de parte dos intervalos calibra o
+        # modelo (penumbra, espalhamento, fração aberta, transmissão, fora do campo) e as aberturas são refeitas
+        modelo_cp.nucleos = [(None, 0.65), (15.0, 0.27), (60.0, 0.08)]
+        modelo_cp.transm = max(modelo_cp.transm, 0.02)
+        modelo_cp.c_fora = 0.6
+        agr = "setor" if progressivo else "segurar"
+        passo_cg = 3 if progressivo else 6
+        Acp, Bcp, w, f_cg, chaves0 = gerar_por_colunas(arcos, modelo_cp, custo, colim, lim, limites_x, aviso=aviso,
+                                                       agrupar=agr, por_passo=10 if not progressivo else 3,
+                                                       iter_mestre=12)
+        etapas["colunas_modelo_1"] = round(f_cg, 5)
+        quais, cs_l = [], []
+        for n_it, item in enumerate(modelo_cp.itens):
+            k, j, o = item[0], item[1], item[2]
+            if n_it % 3:
+                continue
+            c, angs = arcos[k]["campo"], arcos[k]["angs"]
+            d_ang = (angs[j + 1] - angs[j] + 180.0) % 360.0 - 180.0
+            jx, jy = jaws[k]
+            cs_l.append(Campo(f"{c.nome}#{j:03d}", float((angs[j] + d_ang / 2) % 360.0), c.colimador, c.mesa,
+                              c.isocentro_mm, jaw_x=jx, jaw_y=jy,
+                              mlc_a=(0.5 * (Acp[k][j] + Acp[k][j + 1])).tolist(),
+                              mlc_b=(0.5 * (Bcp[k][j] + Bcp[k][j + 1])).tolist()))
+            quais.append(n_it)
+        am_c = amostrar(cs_l, "Calibrando o modelo rápido com o motor", rapido=True)
+        etapas["calibracao"] = modelo_cp.calibrar({n_it: fx * am_c[cs.nome] for n_it, cs in zip(quais, cs_l)},
+                                                  Acp, Bcp)
+        aviso(f"Modelo calibrado: {etapas['calibracao']}")
+        Acp, Bcp, w, f_cg, chaves0 = gerar_por_colunas(arcos, modelo_cp, custo, colim, lim, limites_x, aviso=aviso,
+                                                       agrupar=agr, por_passo=passo_cg)
         etapas["colunas_modelo"] = round(f_cg, 5)
+        etapas["colunas_modelo_pontos"] = round(float(custo(modelo_cp.avaliar(Acp, Bcp, w))[0]), 5)
     else:
         # ---- 2. sequenciamento em arco
         aviso("Sequenciando os arcos…")
@@ -1117,6 +1377,31 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
             rows |= mapas[cs.nome][2].any(axis=1)
         linhas_arco.append(np.nonzero(rows)[0])
 
+    if metodo == "colunas" and progressivo:
+        # ---- 2b. resolução progressiva: as lâminas dos pontos-chave (e as UM) são otimizadas no modelo; a cada nível
+        # entram pontos-chave no meio dos anteriores (já com a abertura interpolada, a dose não muda ao subdividir)
+        bw = np.concatenate([lim.um_por_grau_min * a_["dtheta"] for a_ in arcos])
+        w = np.maximum(w, bw)
+        etapas["progressivo"] = [round(float(custo(modelo_cp.avaliar(Acp, Bcp, w))[0]), 5)]
+        passo_ch = max(int(round(np.mean([np.mean(np.diff(ch)) for ch in chaves0]))), 1)
+        niveis = [chaves0]
+        while passo_ch > 1:
+            passo_ch = max(passo_ch // 2, 1)
+            niveis.append([sorted(set(range(0, A_.shape[0], passo_ch)) | {A_.shape[0] - 1} | set(ch0))
+                           if passo_ch > 1 else list(range(A_.shape[0])) for A_, ch0 in zip(Acp, chaves0)])
+        for nv_, ch_ in enumerate(niveis):
+            aviso(f"Otimizando os arcos no modelo: nível {nv_ + 1}/{len(niveis)} "
+                  f"({sum(len(c_) for c_ in ch_)} pontos-chave)…")
+            Acp, Bcp, w = otimizar_pontos(arcos, Acp, Bcp, w, modelo_cp, custo, colim, lim, linhas_arco, limites_x,
+                                          faixas, maxiter=iter_nivel, passo_mm=60.0, chaves=ch_)
+            etapas["progressivo"].append(round(float(custo(modelo_cp.avaliar(Acp, Bcp, w))[0]), 5))
+        for k in range(len(arcos)):
+            lo, hi = limites_x[k]
+            for j in range(Acp[k].shape[0]):
+                a_, b_ = Acp[k][j].copy(), Bcp[k][j].copy()
+                reparar(a_, b_, colim, lo, hi, (b_ - a_) > colim.gap_minimo_mm + 0.5)
+                Acp[k][j], Bcp[k][j] = a_, b_
+        etapas["progressivo_reparado"] = round(float(custo(modelo_cp.avaliar(Acp, Bcp, w))[0]), 5)
     # diagnóstico: perda do sequenciamento no modelo de fluência do setor (sem o espalhamento angular do setor)
     Fq = np.zeros(mod.n)
     for k, arco in enumerate(arcos):
@@ -1163,7 +1448,7 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
     etapas["sequenciada_motor"] = round(float(custo(D)[0]), 5)
     # espalhamento do modelo: ajusta (fração, alcance) à dose do motor — aberturas pequenas espalham menos
     melhor = None
-    for fr_esp in (0.0, 0.2, 0.4, 0.6, 0.8):
+    for fr_esp in (0.0, 0.2, 0.4, 0.6, 0.8) if metodo != "colunas" else ():
         for alc_mm in (15.0, 30.0, 60.0):
             modelo_cp.espalhamento(fr_esp, alc_mm)
             Dm = modelo_cp.avaliar(Acp, Bcp, w)
@@ -1171,7 +1456,10 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
             err = float(np.mean((esc * Dm - D) ** 2))
             if melhor is None or err < melhor[0]:
                 melhor = (err, fr_esp, alc_mm)
-    modelo_cp.espalhamento(melhor[1], melhor[2])
+    if melhor is not None:
+        modelo_cp.espalhamento(melhor[1], melhor[2])
+    else:
+        melhor = (0.0, None, None)
     Dm = modelo_cp.avaliar(Acp, Bcp, w)
     etapas["modelo_erro_rel_pct"] = round(100 * float(np.sqrt(np.mean((Dm - D) ** 2)) /
                                                      max(float(np.sqrt(np.mean(D ** 2))), 1e-9)), 1)
@@ -1232,9 +1520,37 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
             modelo_cp.corr = D - modelo_cp.avaliar(Acp, Bcp, w)
     etapas["depois_das_um"] = round(float(custo(D)[0]), 5)
     hist = [float(custo(D)[0])]
+    if metodo == "colunas" and not progressivo and um_exata and iteracoes > 0:
+        # ---- 3. refino das aberturas com a dose exata do motor (o modelo propõe, o motor decide)
+        def motor_abertura(k, j, a, b):
+            c, angs = arcos[k]["campo"], arcos[k]["angs"]
+            d_ang = (angs[j + 1] - angs[j] + 180.0) % 360.0 - 180.0
+            jx, jy = jaws[k]
+            cs = Campo(f"{c.nome}#{j:03d}", float((angs[j] + d_ang / 2) % 360.0), c.colimador, c.mesa, c.isocentro_mm,
+                       jaw_x=jx, jaw_y=jy, mlc_a=np.asarray(a, float).tolist(), mlc_b=np.asarray(b, float).tolist())
+            d_ = calculo.dose_por_um(gg, [cs], colim, modelo, kernels, posicao, permitir_demonstracao,
+                                     rapido=True)[cs.nome]
+            return fx * I._amostrar_grossa(d_, gg, pts)
+        if _diag is not None:
+            _diag["D_um"] = D.copy()
+            _diag.setdefault("D_it", [])
+        for v_ in range(iteracoes):
+            Acp, Bcp, w, M, f_ref, n_tr = refinar_por_colunas(arcos, modelo_cp, custo, colim, lim, limites_x, Acp, Bcp,
+                                                              w, M, motor_abertura, 1, aviso)
+            # os intervalos de movimento mudaram com as aberturas vizinhas: matriz exata de novo
+            M = doses_intervalos(Acp, Bcp, f"Recalculando os intervalos (varredura {v_ + 1})")
+            w = otimizar_um_exata(M, w)
+            D = M @ w
+            hist.append(float(custo(D)[0]))
+            etapas.setdefault("refino", []).append({"trocas": n_tr, "custo": round(hist[-1], 5)})
+            if _diag is not None:
+                _diag["D_it"].append(D.copy())
+            if n_tr == 0:
+                break
+        iteracoes = 0
     if _diag is not None:
-        _diag["D_um"] = D.copy()
-        _diag["D_it"] = []
+        _diag.setdefault("D_um", D.copy())
+        _diag.setdefault("D_it", [])
     passo_mm = 10.0
 
     def iterar(Acp, Bcp, w, D, passo_mm, g_, rapido, rotulo):
