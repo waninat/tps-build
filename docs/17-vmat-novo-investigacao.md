@@ -49,6 +49,22 @@ Situação em 28/11/2026. Não clínico. Caso de referência: pelve com cadeias,
 - **Pares fechados** assentados com percurso mínimo (`_assentar_fechados`); overtravel imposto em `reparar`.
 - **Tela:** "Redução automática" e "Heterogeneidade do alvo" nas opções do VMAT.
 
+## Limites da máquina (entrega segura)
+- **Percurso das lâminas entre duas aberturas paradas:** no máximo `percurso_movimento_mm` (40 mm = 2 s a 2 cm/s).
+  - A geração e o refino só propõem aberturas que as lâminas alcançam a partir das vizinhas, inclusive os pares fechados.
+  - Um par que não consegue fechar a tempo fica aberto no mínimo que alcança.
+  - Sem esse limite, as transições chegavam a 9–20 cm de percurso; o homogêneo do alvo também melhorou com ele (D2/D98 1,086 → 1,073).
+- **Taxa de dose mínima** (`taxa_dose_min_um_min`; a menor faixa, 7,8 UM/min, a confirmar):
+  - cada intervalo recebe pelo menos a UM que a máquina dá no tempo em que gantry e lâminas andam (`piso_de_um`);
+  - antes disso, 53 de 89 transições pediam menos que a taxa mínima.
+- **Conferência final** (`verificar_entrega`), ponto a ponto e intervalo a intervalo:
+  - gap, overtravel, extensão, jaws e interdigitação de cada ponto de controle;
+  - número de pontos por arco;
+  - UM por grau;
+  - taxa de dose mínima.
+  - O resultado sai no resumo do arco (`entregavel`) e num item do checklist do plano (erro exige justificativa para aprovar).
+- **A confirmar na máquina:** menor taxa de dose com o feixe ligado, velocidade mínima do gantry e velocidade dos jaws.
+
 ## O que foi testado e não ficou
 - **Otimização por gradiente das lâminas** depois da geração de colunas:
   - piora no motor de grade grossa (6 mm), que não resolve deslocamentos de 2–3 mm;
@@ -58,12 +74,14 @@ Situação em 28/11/2026. Não clínico. Caso de referência: pelve com cadeias,
   - custo 0,26 contra 0,11 do "segurar e mover".
 - **Média dos pontos de controle** para transformar aberturas estáticas em arco contínuo: destrói o plano (custo 0,10 → 0,96).
 
+- **Polimento das bordas por gradiente, com as paradas amarradas** (±3 e ±1,5 mm): o motor recusou as duas tentativas.
+- **Regularização mais frouxa** das aberturas (largura mínima 7,5 mm, pares isolados, sem suavizar): pior (D2/D98 1,083 contra 1,076).
+- **Percurso de 20 mm** entre aberturas: restringe demais (HI 0,117, órgãos +8 Gy no teste de 4°).
+- **Jaws Y acompanhando a abertura** (`jaw_y_segue`): sem ganho claro no teste rápido; ficou como opção desligada.
+
 ## Pendências
-- **Homogeneidade do alvo** ainda atrás do Monaco. Hipóteses:
-  - polimento fino das bordas;
-  - menos UM nos intervalos de movimento (passo desigual: parada longa, movimento curto);
-  - jaws X acompanhando a abertura;
-  - mais aberturas (3º arco).
+- **Bexiga e fêmures** ainda acima do Monaco; o fator da redução fica no piso porque a homogeneidade está no limite pedido.
+- **Tempo de entrega:** ~430 s para 2 arcos (Monaco ~236 s), dominado pelos intervalos de movimento.
 - **Tempo de otimização:** o motor por intervalo na grade grossa domina; GPU ou mais núcleos.
 - **Taxa de dose discreta** do Precise e UM mínima por cm de lâmina: ainda fora da otimização.
 - **Validação** em outros sítios (próstata, cabeça e pescoço, mama, SBRT).
