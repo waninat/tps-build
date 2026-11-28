@@ -29,7 +29,7 @@ from pathlib import Path
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter
+from scipy.ndimage import correlate1d, distance_transform_edt, gaussian_filter1d
 from scipy.optimize import minimize
 
 from tps.engine.geometry import beam_frame
@@ -135,6 +135,9 @@ class Custo:
         self.lam = np.array([ESCALA[o.tipo] * o.peso for o in objetivos])
         self.rho = rho
         self.tol = tolerancia
+        # redução automática ("o mais baixo possível"): [(índices, peso, dose de referência)], ligada pelo fator
+        self.reducoes: list = []
+        self.fator_reducao = 0.0
 
     def violacoes(self, D: np.ndarray) -> np.ndarray:
         out = np.zeros(len(self.obj))
@@ -157,13 +160,83 @@ class Custo:
             v, gv = _termo(o, D[ii])
             esc = self.lam[k] if o.restrito else ESCALA[o.tipo] * o.peso
             f += esc * v
-            np.add.at(gD, ii, esc * gv)
+            gD[ii] += esc * gv
         if self.nto is not None:
             ii, lim, p = self.nto
             e = np.maximum(D[ii] / lim - 1.0, 0.0)
             f += 10 * p * (e @ e) / len(ii)
-            np.add.at(gD, ii, 20 * p * e / (len(ii) * lim))
+            gD[ii] += 20 * p * e / (len(ii) * lim)
+        fr = self.fator_reducao
+        if fr > 0:
+            for ii, peso, rx in self.reducoes:
+                if not len(ii):
+                    continue
+                x = D[ii] / rx
+                # média (empurra também a dose baixa) + quadrática (empurra mais a dose alta)
+                f += fr * peso * (0.5 * float(x.mean()) + 0.5 * float(x @ x) / len(ii))
+                gD[ii] += fr * peso * (0.5 + x) / (len(ii) * rx)
         return f, gD
+
+    def base(self, D: np.ndarray) -> float:
+        """Custo sem a redução automática (objetivos + tecido normal): o que a redução não pode estragar."""
+        fr, self.fator_reducao = self.fator_reducao, 0.0
+        try:
+            return float(self(D)[0])
+        finally:
+            self.fator_reducao = fr
+
+
+# queda de dose fora do alvo (fração da prescrição × distância à superfície do alvo, mm): um pouco acima da média
+# de um bom VMAT de pelve (Monaco, 11/2026); acima dela a dose é penalizada. A redução automática empurra o resto.
+QUEDA_MM = np.array([0.0, 5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 70.0, 100.0, 150.0, 400.0])
+QUEDA_FR = np.array([1.03, 1.00, 0.93, 0.84, 0.74, 0.58, 0.48, 0.41, 0.33, 0.25, 0.18, 0.12])
+
+
+def limite_queda(dist_mm: np.ndarray, rx: float, aperto: float = 1.0) -> np.ndarray:
+    """Dose-limite (Gy) do tecido fora do alvo pela distância; aperto < 1 encolhe as distâncias (SBRT/SRS)."""
+    return rx * np.interp(np.asarray(dist_mm, float) / max(aperto, 1e-3), QUEDA_MM, QUEDA_FR)
+
+
+def homogeneidade(D_alvo: np.ndarray) -> tuple[float, float]:
+    """(D2/D98, D98/média) nas amostras do alvo: independem da normalização."""
+    d98, d2 = np.percentile(D_alvo, [2, 98])
+    return float(d2 / max(d98, 1e-9)), float(d98 / max(float(D_alvo.mean()), 1e-9))
+
+
+def ajustar_reducao(custo: "Custo", resolver, dose_de, idx_alvo: np.ndarray, x0, razao_max: float = 1.055,
+                    fatores=(0.003, 0.01, 0.03, 0.1, 0.3, 1.0, 3.0), aviso=None):
+    """Sobe o fator da redução automática (dose em OARs e tecido normal o mais baixa possível) enquanto o alvo
+    continuar homogêneo (D2/D98 ≤ razao_max) e nenhum objetivo restrito for violado. resolver(x) → x otimizado com o
+    custo atual. Devolve (x, fator escolhido, histórico)."""
+    hist = []
+    x_ok, f_ok = x0, 0.0
+    r0, _ = homogeneidade(dose_de(x0)[idx_alvo])
+    limite = max(razao_max, r0 + 0.004)                  # se nem sem redução chega lá, não piorar mais que 0,4%
+    x = x0
+    for fr in fatores:
+        custo.fator_reducao = fr
+        x = resolver(x)
+        D = dose_de(x)
+        r, _ = homogeneidade(D[idx_alvo])
+        viol = float(custo.violacoes(D).max()) if len(custo.obj) else 0.0
+        hist.append((fr, round(r, 4), round(viol, 4)))
+        if aviso:
+            aviso(f"Redução automática: fator {fr:g}, D2/D98 do alvo {r:.3f}")
+        if r > limite or viol > 4 * custo.tol:
+            if f_ok > 0:                                 # um passo de bisseção entre o último bom e o que passou
+                fm = float(np.sqrt(f_ok * fr))
+                custo.fator_reducao = fm
+                xm = resolver(x_ok)
+                Dm = dose_de(xm)
+                rm, _ = homogeneidade(Dm[idx_alvo])
+                vm = float(custo.violacoes(Dm).max()) if len(custo.obj) else 0.0
+                hist.append((round(fm, 4), round(rm, 4), round(vm, 4)))
+                if rm <= limite and vm <= 4 * custo.tol:
+                    x_ok, f_ok = xm, fm
+            break
+        x_ok, f_ok = x, fr
+    custo.fator_reducao = f_ok
+    return x_ok, f_ok, hist
 
 
 def _minimizar_al(fun, x0, bounds, custo: Custo, dose_de, rodadas: int = 8, maxiter: int = 300, aviso=None):
@@ -216,6 +289,31 @@ def _raios(grade, idx_lin: np.ndarray, c: Campo, u, v, posicao):
     return np.where(ok, i, 0), np.where(ok, j0, 0), t, ok
 
 
+_NUCLEOS: dict = {}
+
+
+def nucleo_celula(sig_px: float) -> np.ndarray:
+    """Borramento gaussiano entre células largas (σ menor que a célula, como na direção dos pares de lâminas):
+    pesos = média, na célula que recebe, do perfil de uma célula aberta borrada. O gaussiano amostrado no centro
+    das células dava ~0 de vazamento para a vizinha (com σ = 0,3 célula o certo é ~14%)."""
+    k = round(float(sig_px), 3)
+    if k not in _NUCLEOS:
+        from scipy.special import erf
+        n = max(2, int(np.ceil(3 * sig_px)) + 1)
+        x = np.linspace(-(n + 0.5), n + 0.5, (2 * n + 1) * 200 + 1)
+        sg = max(float(sig_px), 1e-3) * np.sqrt(2.0)
+        prof = 0.5 * (erf((x + 0.5) / sg) - erf((x - 0.5) / sg))
+        w = np.array([prof[(x >= q - 0.5) & (x <= q + 0.5)].mean() for q in range(-n, n + 1)])
+        _NUCLEOS[k] = w / w.sum()
+    return _NUCLEOS[k]
+
+
+def borrar(x: np.ndarray, sigma_px: tuple) -> np.ndarray:
+    """Borra um mapa [pares, colunas]: gaussiano na direção das lâminas, média por célula entre os pares."""
+    y = gaussian_filter1d(x, sigma_px[1], axis=1, mode="nearest")
+    return correlate1d(y, nucleo_celula(sigma_px[0]), axis=0, mode="nearest")
+
+
 class ModeloFluencia:
     """D = Σ_campos d_aberto · interp(G ∗ F_estendida) + correção. F livre só dentro da abertura do campo."""
 
@@ -244,7 +342,7 @@ class ModeloFluencia:
         D = self.corr.copy()
         for b in self.blocos:
             Fc = F[b["ofs"]:b["ofs"] + b["n"]][b["perto"]].reshape(b["shape"])
-            Fe = gaussian_filter(Fc, self.sigma, mode="nearest").ravel()
+            Fe = borrar(Fc, self.sigma).ravel()
             k0, t = b["k0"], b["t"]
             D += b["d0"] * ((1 - t) * Fe[k0] + t * Fe[np.minimum(k0 + 1, b["n"] - 1)])
         return D
@@ -253,12 +351,10 @@ class ModeloFluencia:
         g = np.zeros(self.n)
         for b in self.blocos:
             w = gD * b["d0"]
-            ge = np.zeros(b["n"])
-            np.add.at(ge, b["k0"], w * (1 - b["t"]))
-            np.add.at(ge, np.minimum(b["k0"] + 1, b["n"] - 1), w * b["t"])
-            ge = gaussian_filter(ge.reshape(b["shape"]), self.sigma, mode="nearest").ravel()   # adjunto (simétrico)
-            gc = np.zeros(b["n"])
-            np.add.at(gc, b["perto"], ge)
+            ge = np.bincount(b["k0"], w * (1 - b["t"]), b["n"]) + \
+                np.bincount(np.minimum(b["k0"] + 1, b["n"] - 1), w * b["t"], b["n"])
+            ge = borrar(ge.reshape(b["shape"]), self.sigma).ravel()                             # adjunto (simétrico)
+            gc = np.bincount(b["perto"], ge, b["n"])
             g[b["ofs"]:b["ofs"] + b["n"]] = gc
         return g
 

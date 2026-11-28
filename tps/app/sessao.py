@@ -2285,6 +2285,36 @@ class Sessao:
             evitar.append((e.nome, e.mascara, a.get("modo", "ambos")))
         return objs, guardar, evitar
 
+    def _reducao_automatica(self, pedido: dict, objs: list) -> tuple:
+        """Órgãos da redução automática de dose (todos os que não são alvo, corpo, marcador, bolus ou auxiliar) e o
+        núcleo dos alvos (CTV/GTV) onde o máximo de dose deve ficar. pedido["reducao"] = False desliga;
+        pedido["prioridades"] = {estrutura: peso} muda o peso de um órgão (0 = fora)."""
+        if pedido.get("reducao", True) is False:
+            return None, None
+        alvos = {o.nome for o in objs if o.tipo == "alvo"}
+        prio = {str(k): float(v) for k, v in (pedido.get("prioridades") or {}).items()}
+        re_alvo = re.compile(r"^(z?)(PTV|CTV|GTV|ITV|ALVO)", re.IGNORECASE)
+        re_fora = re.compile(r"(PTV|CTV|GTV|^z|BODY|EXTERNAL|CORPO|EXTERNO|PELE$|SKIN|MARC|MARK|BOLUS|MESA|COUCH|"
+                             r"ANEL|RING|ISO|DOSE)", re.IGNORECASE)
+        red = []
+        for n, e in self.estruturas.items():
+            if n in alvos or e.tipo in ("EXTERNAL", "BOLUS", "MARKER", "SUPPORT") or not e.mascara.any():
+                continue
+            if n not in prio and (re_alvo.search(n) or re_fora.search(n)):
+                continue
+            peso = prio.get(n, 1.0)
+            if peso > 0:
+                red.append((n, e.mascara, peso))
+        nuc = None
+        m_alvos = np.zeros_like(self._corpo())
+        for o in objs:
+            if o.tipo == "alvo":
+                m_alvos |= o.mascara
+        for n, e in self.estruturas.items():
+            if re.match(r"^(CTV|GTV|ITV)", n, re.IGNORECASE) and (e.mascara & m_alvos).any():
+                nuc = e.mascara.copy() if nuc is None else (nuc | e.mascara)
+        return red, nuc
+
     def _otimizar_vmat(self, vm: dict, corpo) -> dict:
         """VMAT nos arcos do plano. SRS-VMT-001."""
         from tps.planejamento import vmat as V
@@ -2293,17 +2323,21 @@ class Sessao:
             from tps.planejamento import perfil_sistema as PS
             p.perfil = PS._perfil(vm["perfil"])
         objs, guardar, evitar = self._objetivos_otimizacao(vm)
+        reduzir, nucleo = self._reducao_automatica(vm, objs)
 
         def prog(msg):
             self.progresso = msg
         try:
             r = V.otimizar_vmat(p, g, self.doses_um, objs, corpo, m.colim, m.modelo, V.LimitesVMAT.da_maquina(m.raw),
+                                reduzir=reduzir, nucleo=nucleo,
+                                razao_alvo=1.0 + float(vm.get("heterogeneidade_pct", 7.0)) / 100.0,
+                                aperto_queda=float(vm.get("aperto_queda", 1.0) or 1.0),
                                 setor_graus=float(vm.get("setor_graus", 40)), iteracoes=int(vm.get("iteracoes", 2)),
                                 peso_nto=float(vm.get("peso_nto", 1.0)), progresso=prog, evitar=evitar,
                                 flash_mm=float(vm.get("flash_mm", 0) or 0),
                                 flash_pele_mm=float(vm.get("flash_pele_mm", 5) or 5),
                                 espacamento_cp_graus=float(vm["espacamento_cp"]) if vm.get("espacamento_cp") else None,
-                                polimento_fino=bool(vm.get("polimento_fino", True)))
+                                polimento_fino=bool(vm.get("polimento_fino", False)))
         except ValueError as ex:
             raise ErroUsuario(str(ex)) from ex
         finally:
