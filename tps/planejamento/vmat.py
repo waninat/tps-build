@@ -549,6 +549,39 @@ class ModeloIntervalos:
         return self._mapa(item, (1.0 - self.transm) * gD[sel] * dd, gD[selx] * ddx, shape, k1)
 
 
+def _assentar_fechados(a: np.ndarray, b: np.ndarray, abertos: np.ndarray, colim: Colimacao, lo: float, hi: float,
+                       ref: np.ndarray | None = None) -> None:
+    """Posiciona (no lugar) os pares fechados para andarem o mínimo. Sem interdigitação (MLCi), pares fechados
+    vizinhos têm de ficar alinhados e, ao lado de um par aberto, dentro do vão dele: cada bloco de pares fechados
+    vai para a posição permitida mais próxima de `ref` (onde esses pares estão nas aberturas vizinhas no tempo).
+    Com interdigitação, cada par fechado fica onde estava (ref)."""
+    g = colim.gap_minimo_mm
+    n = len(a)
+    if ref is None:
+        ref = np.full(n, 0.5 * (lo + hi))
+    if getattr(colim, "interdigitacao", True):
+        for i in np.nonzero(~abertos)[0]:
+            c = float(np.clip(ref[i], lo + g / 2, hi - g / 2))
+            a[i], b[i] = c - g / 2, c + g / 2
+        return
+    i = 0
+    while i < n:
+        if abertos[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and not abertos[j + 1]:
+            j += 1
+        c_lo, c_hi = lo + g / 2, hi - g / 2
+        for r in (i - 1, j + 1):                               # pares abertos que encostam no bloco
+            if 0 <= r < n and abertos[r]:
+                c_lo, c_hi = max(c_lo, a[r] + g / 2), min(c_hi, b[r] - g / 2)
+        alvo_c = float(np.mean(ref[i:j + 1]))
+        c = float(np.clip(alvo_c, c_lo, c_hi)) if c_hi >= c_lo else 0.5 * (c_lo + c_hi)
+        a[i:j + 1], b[i:j + 1] = c - g / 2, c + g / 2
+        i = j + 1
+
+
 def _melhor_abertura(gm: np.ndarray, ab: np.ndarray, u: np.ndarray, colim: Colimacao, lo: float, hi: float,
                      fa: tuple | None, fb: tuple | None, largura_min: float = 10.0, suavizar: bool = True):
     """Abertura (a, b por par) que mais reduz o custo por UM: em cada par, o trecho contíguo de células com a menor
@@ -625,6 +658,10 @@ def _melhor_abertura(gm: np.ndarray, ab: np.ndarray, u: np.ndarray, colim: Colim
                     a[i], b[i] = a0[i], b0[i]
     a = np.clip(a, lo, hi - g)
     b = np.clip(b, lo + g, hi)
+    ref = None
+    if fa is not None and fb is not None:                       # onde os pares estão nas aberturas vizinhas
+        ref = 0.25 * (fa[0] + fa[1] + fb[0] + fb[1])
+    _assentar_fechados(a, b, abertos, colim, lo, hi, ref)
     reparar(a, b, colim, lo, hi, abertos)
     m, _, _ = I._cobertura(a, b, u, res)
     preco = float((gm * m * ab)[abertos].sum())
@@ -812,7 +849,7 @@ def refinar_por_colunas(arcos, modelo: "ModeloIntervalos", custo, colim: Colimac
                          for a_ in arcos])
     bnds = [(float(lo_), float(hi_)) for lo_, hi_ in bw]
     w = np.clip(np.asarray(w, float), bw[:, 0], bw[:, 1])
-    M = np.ascontiguousarray(M, dtype=np.float32)
+    M = np.ascontiguousarray(M, dtype=np.float64)        # float32 × vetor float64 copiava a matriz a cada produto
 
     def mestre(w0, maxiter):
         def fun(x):
@@ -824,6 +861,7 @@ def refinar_por_colunas(arcos, modelo: "ModeloIntervalos", custo, colim: Colimac
 
     f_atual = float(custo(M @ w)[0])
     aceitas = 0
+    mudou = []
     slots = []
     for k, ns in sorted(por_arco.items()):
         N = len(ns)
@@ -832,8 +870,8 @@ def refinar_por_colunas(arcos, modelo: "ModeloIntervalos", custo, colim: Colimac
                 slots.append((k, j, ns[j]))
     d2 = {k: 2.0 * lim.deslocamento_max_mm_grau * float(np.mean(arcos[k]["dtheta"])) for k in por_arco}
     for v in range(varreduras):
-        # primeiro as aberturas com mais UM (as que mais pesam no plano)
-        ordem = sorted(slots, key=lambda t: -w[modelo.itens[t[2]][2]])
+        # primeiro as aberturas com menos UM: são as que o plano não está usando e mais ganham ao serem refeitas
+        ordem = sorted(slots, key=lambda t: w[modelo.itens[t[2]][2]])
         for cont, (k, j, n) in enumerate(ordem):
             if tempo_max_s is not None and time.time() - t0 > tempo_max_s:
                 break
@@ -863,12 +901,22 @@ def refinar_por_colunas(arcos, modelo: "ModeloIntervalos", custo, colim: Colimac
                 Acp[k][j], Bcp[k][j] = a, b
                 Acp[k][min(j + 1, N)], Bcp[k][min(j + 1, N)] = a, b
                 aceitas += 1
+                mudou.append((k, j))
             else:
                 M[:, o] = col_velha
             if aviso and cont % 30 == 29:
                 aviso(f"Refinando as aberturas com o motor (varredura {v + 1}/{varreduras}): {cont + 1}/{len(ordem)}, "
                       f"{aceitas} trocas, custo {f_atual:.4f}")
-    w, f_atual = mestre(w, 150)
+    # os intervalos de movimento vizinhos das aberturas trocadas mudaram: dose exata deles de novo
+    feitos = set()
+    for k, j in mudou:
+        N = Acp[k].shape[0] - 1
+        for jt in (j - 1, j + 1):
+            if 0 <= jt <= N - 1 and (k, jt) not in feitos:
+                feitos.add((k, jt))
+                M[:, modelo.itens[por_arco[k][jt]][2]] = motor(
+                    k, jt, 0.5 * (Acp[k][jt] + Acp[k][jt + 1]), 0.5 * (Bcp[k][jt] + Bcp[k][jt + 1]))
+    w, f_atual = mestre(w, 200)
     return Acp, Bcp, w, M, f_atual, aceitas
 
 
@@ -1019,6 +1067,7 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
                   espacamento_cp_graus: float | None = None, segurar: bool = False, um_exata: bool = True,
                   dinamico: bool = True, folga: float = 0.35,
                   reduzir: list | None = None, nucleo: np.ndarray | None = None, razao_alvo: float = 1.055,
+                  fator_reducao: float | None = None,
                   aperto_queda: float = 1.0, peso_faixa: float = 3.0, metodo: str = "colunas", iter_nivel: int = 60, progressivo: bool = False, _so_sequenciar: bool = False, _diag: dict | None = None) -> ResultadoVMAT:
     """Otimiza os arcos do plano (campos com arco_fim/sentido). objetivos: imrt.Objetivo. evitar: [(nome, máscara,
     modo)]; flash_mm > 0 liga o auto-flash.
@@ -1116,9 +1165,11 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
     if auto:                                            # faixa estreita no alvo: homogeneidade antes da redução
         faixa = []
         for o in alvos:
-            faixa.append(I.Objetivo(o.nome + " (mín)", o.mascara, "min", 0.985 * o.dose_gy, peso=peso_faixa))
+            f_lo = 1.0 - 0.35 * (razao_alvo - 1.0)              # D2/D98 = 1,055 → 98,1% a 103%; 1,07 → 97,5% a 103,9%
+            f_hi = f_lo * razao_alvo - 0.005
+            faixa.append(I.Objetivo(o.nome + " (mín)", o.mascara, "min", f_lo * o.dose_gy, peso=peso_faixa))
             if o.dose_gy >= rx_max - 1e-6:
-                faixa.append(I.Objetivo(o.nome + " (máx)", o.mascara, "max", 1.03 * o.dose_gy, peso=peso_faixa))
+                faixa.append(I.Objetivo(o.nome + " (máx)", o.mascara, "max", f_hi * o.dose_gy, peso=peso_faixa))
         objetivos = list(objetivos) + faixa
     normal = corpo & (dist > (0.0 if auto else 3.0))
     mascs = [o.mascara for o in objetivos] + [normal]
@@ -1225,7 +1276,11 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
     F = I._minimizar_al(obj, F, bnds_F, custo, mod.dose, 4, 400, aviso)
     etapas = {"fluencia": round(float(custo(mod.dose(F))[0]), 5)}
     i_alvo0 = partes[objetivos.index(a0)]
-    if auto:
+    if auto and fator_reducao is not None:
+        custo.fator_reducao = float(fator_reducao)
+        F = I._minimizar_al(obj, F, bnds_F, custo, mod.dose, 3, 250)
+        etapas["reducao"] = {"fator": float(fator_reducao), "fixo": True}
+    elif auto:
         F, fr_ok, h_red = I.ajustar_reducao(
             custo, lambda x: I._minimizar_al(obj, x, bnds_F, custo, mod.dose, 3, 250), mod.dose, i_alvo0, F,
             razao_max=razao_alvo, aviso=aviso)
@@ -1534,15 +1589,49 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
         if _diag is not None:
             _diag["D_um"] = D.copy()
             _diag.setdefault("D_it", [])
+
+        def equilibrar(M_, w_):
+            """Acerta o fator da redução automática para o arco real: só com as UM (matriz exata), sobe o fator
+            enquanto o alvo ficar dentro da heterogeneidade pedida (D2/D98 ≤ razao_alvo) e desce se passou."""
+            if not auto or fator_reducao is not None:
+                return w_
+            melhor_w, melhor_f = None, None
+            for _ in range(7):
+                w_ = otimizar_um_exata(M_, w_)
+                r_, _ = I.homogeneidade((M_ @ w_)[i_alvo0])
+                if r_ <= razao_alvo:
+                    if melhor_f is None or custo.fator_reducao > melhor_f:
+                        melhor_w, melhor_f = w_.copy(), custo.fator_reducao
+                    if r_ >= razao_alvo - 0.006:
+                        break
+                    custo.fator_reducao *= 1.6
+                else:
+                    if melhor_f is not None:                # já tinha um bom abaixo: fica com ele
+                        break
+                    custo.fator_reducao /= 1.6
+                    if custo.fator_reducao < 1e-4:
+                        break
+            if melhor_f is not None:
+                custo.fator_reducao = melhor_f
+                return melhor_w
+            return w_
+        w = equilibrar(M, w)
+        D = M @ w
+        hist = [float(custo(D)[0])]
+        etapas["fator_no_arco"] = [round(custo.fator_reducao, 4)]
         for v_ in range(iteracoes):
             Acp, Bcp, w, M, f_ref, n_tr = refinar_por_colunas(arcos, modelo_cp, custo, colim, lim, limites_x, Acp, Bcp,
                                                               w, M, motor_abertura, 1, aviso)
-            # os intervalos de movimento mudaram com as aberturas vizinhas: matriz exata de novo
-            M = doses_intervalos(Acp, Bcp, f"Recalculando os intervalos (varredura {v_ + 1})")
-            w = otimizar_um_exata(M, w)
+            f_antes = custo.fator_reducao
+            w = equilibrar(M, w)
             D = M @ w
-            hist.append(float(custo(D)[0]))
-            etapas.setdefault("refino", []).append({"trocas": n_tr, "custo": round(hist[-1], 5)})
+            if custo.fator_reducao != f_antes:              # o custo mudou de escala: o histórico recomeça
+                hist = [float(custo(D)[0])]
+            else:
+                hist.append(float(custo(D)[0]))
+            etapas["fator_no_arco"].append(round(custo.fator_reducao, 4))
+            etapas.setdefault("refino", []).append({"trocas": n_tr, "custo": round(hist[-1], 5),
+                                                    "D2/D98": round(I.homogeneidade(D[i_alvo0])[0], 4)})
             if _diag is not None:
                 _diag["D_it"].append(D.copy())
             if n_tr == 0:

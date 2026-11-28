@@ -923,7 +923,9 @@ async function calcular() {
       flash_mm: $("#im-flash").checked ? +$("#im-flash-mm").value : 0, flash_pele_mm: +$("#im-flash-pele").value };
     const corpo = tec === "VMAT"
       ? { ...normalizacaoDoForm(), ...algoritmoDoForm(), vmat: { ...comum, setor_graus: +$("#vm-setor").value, iteracoes: +$("#vm-it").value,
-          peso_nto: +$("#vm-nto").value, espacamento_cp: $("#vm-cp").value ? +$("#vm-cp").value : null } }
+          peso_nto: +$("#vm-nto").value, espacamento_cp: $("#vm-cp").value ? +$("#vm-cp").value : null,
+          reducao: $("#vm-red").value === "1", heterogeneidade_pct: +$("#vm-het").value,
+          aperto_queda: +$("#vm-het").value >= 20 ? 0.5 : 1.0 } }
       : { ...normalizacaoDoForm(), ...algoritmoDoForm(), imrt: { ...comum, niveis: +$("#im-niveis").value, um_min: +$("#im-ummin").value,
           area_min_cm2: +$("#im-area").value, peso_nto: +$("#im-nto").value, iteracoes: +$("#im-it").value,
           forma_segmentos: $("#im-forma").checked } };
