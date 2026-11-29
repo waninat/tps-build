@@ -2321,8 +2321,38 @@ class Sessao:
         from tps.planejamento import vmat as V
         if vm.get("tempo_entrega_s"):
             return float(vm["tempo_entrega_s"])
-        graus = sum(V.comprimento_arco(c.gantry, c.arco_fim, c.sentido) for c in self.plano.campos if c.e_arco)
+        arcos = [c for c in self.plano.campos if c.e_arco]
+        graus = sum(V.comprimento_arco(c.gantry, c.arco_fim, c.sentido) for c in arcos)
+        if vm.get("qualidade") == "alta":               # 2 passadas: 5 min para duas voltas completas
+            return 300.0 * min(1.0, max(graus, 120.0) / 720.0)
         return 240.0 * min(1.0, max(graus, 60.0) / 360.0)
+
+    def _arcos_alta_qualidade(self) -> None:
+        """Alta qualidade: duas passadas com o mesmo colimador (cada uma varre metade da largura do campo em janela
+        deslizante). Com um arco só no plano, cria a volta; com mais de um, iguala o colimador ao do primeiro."""
+        import copy
+        p = self.plano
+        arcos = [c for c in p.campos if c.e_arco]
+        if not arcos:
+            return
+        if len(arcos) == 1:
+            c = arcos[0]
+            v = copy.deepcopy(c)
+            nomes = {x.nome for x in p.campos}
+            v.nome = next(n for n in (f"ARCO{i}" for i in range(2, 9)) if n not in nomes)
+            v.gantry, v.arco_fim = c.arco_fim, c.gantry
+            v.sentido = "CC" if c.sentido == "CW" else "CW"
+            v.pontos_controle, v.mu = None, None
+            p.campos.append(v)
+            self._registrar(f"Alta qualidade: arco de volta {v.nome} criado ({v.gantry:g}→{v.arco_fim:g} {v.sentido})")
+        else:
+            for c in arcos[1:]:
+                if abs(c.colimador - arcos[0].colimador) > 0.05:
+                    self._registrar(f"Alta qualidade: colimador de {c.nome} igualado ao de {arcos[0].nome} "
+                                    f"({arcos[0].colimador:g}°)")
+                    c.colimador = arcos[0].colimador
+                    c.pontos_controle = None
+                    self.doses_um.pop(c.nome, None)
 
     def _otimizar_vmat(self, vm: dict, corpo) -> dict:
         """VMAT nos arcos do plano. SRS-VMT-001."""
@@ -2333,6 +2363,9 @@ class Sessao:
             p.perfil = PS._perfil(vm["perfil"])
         objs, guardar, evitar = self._objetivos_otimizacao(vm)
         reduzir, nucleo = self._reducao_automatica(vm, objs)
+        if vm.get("qualidade") == "alta":
+            self._arcos_alta_qualidade()
+            vm = {**vm, "iteracoes": max(int(vm.get("iteracoes", 6) or 6), 10)}
 
         def prog(msg):
             self.progresso = msg

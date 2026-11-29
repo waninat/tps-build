@@ -1598,6 +1598,58 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
             bl = blocos[cs.nome]
             livres[bl["ofs"]:bl["ofs"] + bl["n"]] &= ~zona_flash[cs.nome].ravel()
 
+    # entrega contínua: tempo de cada arco, de cada intervalo e o que as lâminas andam nele
+    mesmo_colim = len({round(float(a_["campo"].colimador), 1) for a_ in arcos}) == 1
+    if partida == "auto":
+        partida = "janela" if mesmo_colim else "colunas"
+    if tempo_entrega_s:
+        t_gantry = sum(float(np.sum(a_["dtheta"])) for a_ in arcos) / lim.gantry_vel_max_graus_s
+        fator_tempo = max(float(tempo_entrega_s) / max(t_gantry, 1e-6), 1.0)
+    t_alvo = [np.asarray(a_["dtheta"], float) / lim.gantry_vel_max_graus_s * max(float(fator_tempo), 1.0)
+              for a_ in arcos]
+    perc_cp = {k_: float(lim.lamina_vel_max_mm_s * np.mean(t_)) for k_, t_ in enumerate(t_alvo)}
+    janela = continua and partida == "janela"
+    dividida = janela and len(arcos) > 1 and mesmo_colim      # cada arco varre uma parte da largura do campo
+
+    def variacao(G):
+        """Subidas da fluência ao longo do percurso das lâminas, por linha de pares (em unidades de fluência): é o
+        que a janela deslizante paga em UM. Devolve (valor por linha, função que dá o gradiente)."""
+        d = np.diff(np.concatenate([np.zeros((G.shape[0], 1)), G], axis=1), axis=1)
+        sobe = d > 0
+
+        def grad(pesos):
+            g = np.where(sobe, pesos[:, None], 0.0)
+            g[:, :-1] -= g[:, 1:].copy()
+            return g
+        return np.where(sobe, d, 0.0).sum(axis=1), grad
+
+    # tempo que sobra para a UM depois de as lâminas atravessarem o campo de cada setor (janela deslizante)
+    t_um_max = None
+    if janela:
+        t_trav = sum(float(mapas[cs.nome][2].any(axis=0).sum()) * res_u_mm / (len(arcos) if dividida else 1.0)
+                     for cs in setores) / lim.lamina_vel_max_mm_s
+        t_tot = float(sum(t_.sum() for t_ in t_alvo))
+        t_um_max = max(0.9 * (t_tot - t_trav), 0.15 * t_tot)
+
+    def tempo_um(Fv):
+        """Tempo de UM (s) que a janela deslizante pede para entregar a fluência, somado nos setores (máximo suave
+        das linhas de cada setor), e o gradiente."""
+        p_ = 8.0
+        tot, gr = 0.0, np.zeros_like(Fv)
+        k_um = mu0 * 60.0 / lim.taxa_dose_max_um_min
+        for bl in mod.blocos:
+            ab = bl["ab"]
+            G = np.where(ab, Fv[bl["ofs"]:bl["ofs"] + bl["n"]].reshape(bl["shape"]), 0.0)
+            tv, grad = variacao(G)
+            mx = float(tv.max())
+            if mx <= 1e-12:
+                continue
+            r_ = tv / mx
+            nrm = float((r_ ** p_).sum()) ** (1.0 / p_)
+            tot += k_um * mx * nrm
+            gr[bl["ofs"]:bl["ofs"] + bl["n"]] = (k_um * grad((r_ ** (p_ - 1.0)) / nrm ** (p_ - 1.0)) * ab).ravel()
+        return tot, gr
+
     # ---- 1. fluência por setor
     F = np.where(livres, 1.0, 0.0)
     D0 = mod.dose(F)
@@ -1626,10 +1678,20 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
     def obj(Fv):
         f, gD = custo(mod.dose(Fv))
         fs, gs = suav(Fv)
-        return f + fs, (mod.grad(gD) + gs) * livres
+        g = mod.grad(gD) + gs
+        if t_um_max is not None:
+            # a fluência tem de caber no tempo de entrega: o que passa do tempo de UM disponível é penalizado
+            tm, gt = tempo_um(Fv)
+            ex = tm / t_um_max - 1.0
+            if ex > 0:
+                f += 20.0 * ex * ex
+                g = g + (40.0 * ex / t_um_max) * gt
+        return f + fs, g * livres
     bnds_F = [(0.0, None) if lv else (0.0, 0.0) for lv in livres]
     F = I._minimizar_al(obj, F, bnds_F, custo, mod.dose, 4, 400, aviso)
     etapas = {"fluencia": round(float(custo(mod.dose(F))[0]), 5)}
+    if t_um_max is not None:
+        etapas["tempo_um_fluencia_s"] = [round(tempo_um(F)[0], 1), round(t_um_max, 1)]
     i_alvo0 = partes[objetivos.index(a0)]
     if auto and fator_reducao is not None:
         custo.fator_reducao = float(fator_reducao)
@@ -1740,26 +1802,16 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
         modelo_cp.transm = max(modelo_cp.transm, 0.02)
         modelo_cp.c_fora = 0.6
         agr = "setor" if progressivo else ("continuo" if continua else "segurar")
-        if partida == "auto":
-            partida = "janela" if len(arcos) == 1 else "colunas"
-        if tempo_entrega_s:
-            t_gantry = sum(float(np.sum(a_["dtheta"])) for a_ in arcos) / lim.gantry_vel_max_graus_s
-            fator_tempo = max(float(tempo_entrega_s) / max(t_gantry, 1e-6), 1.0)
-        # entrega contínua: tempo de cada intervalo e o que as lâminas andam nele
-        t_alvo = [np.asarray(a_["dtheta"], float) / lim.gantry_vel_max_graus_s * max(float(fator_tempo), 1.0)
-                  for a_ in arcos]
-        perc_cp = {k_: float(lim.lamina_vel_max_mm_s * np.mean(t_)) for k_, t_ in enumerate(t_alvo)}
-        etapas["entrega"] = {"modo": agr, "percurso_por_intervalo_mm": round(perc_cp[0], 1),
+        etapas["entrega"] = {"modo": agr, "partida": partida, "percurso_por_intervalo_mm": round(perc_cp[0], 1),
                              "tempo_alvo_s": [round(float(t_.sum()), 1) for t_ in t_alvo]}
         passo_cg = 3 if progressivo else 6
-        janela = continua and partida == "janela"
         if janela:
             # partida por janela deslizante: a fluência de cada setor é varrida pelas lâminas dentro do setor, na
             # velocidade que cabe no tempo do arco (janela mais estreita e mais UM quando o setor é largo)
             # arcos com o mesmo colimador passam pelos mesmos gantries: cada um varre uma parte da largura do campo
             # (a fluência dos setores de mesmo gantry é somada e repartida) — metade do percurso das lâminas em cada
             dividir = {}
-            if len(arcos) > 1 and len({round(float(a_["campo"].colimador), 1) for a_ in arcos}) == 1:
+            if dividida:
                 ref_ = [(cs_, 0) for _, _, cs_ in arcos[0]["setores"]]
                 grupos_ = [[t_] for t_ in ref_]
                 for k_ in range(1, len(arcos)):
@@ -1786,9 +1838,16 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
                 etapas["janela_dividida"] = len(dividir)
 
             def folga_de(k_, cs_, nint_):
-                ab_ = dividir[cs_.nome][1] if cs_.nome in dividir else mapas[cs_.nome][2]
-                larg = float(ab_.any(axis=0).sum()) * res_u_mm
-                return float(np.clip(larg / max(nint_ * perc_cp[k_], 1e-6), folga, 0.85))
+                # fração do setor gasta atravessando o campo: o equilíbrio entre o tempo das lâminas e o da UM
+                if cs_.nome in dividir:
+                    Fc_, ab_ = dividir[cs_.nome]
+                else:
+                    bl_ = blocos[cs_.nome]
+                    ab_ = mapas[cs_.nome][2]
+                    Fc_ = F[bl_["ofs"]:bl_["ofs"] + bl_["n"]].reshape(bl_["shape"])
+                t_lam = float(ab_.any(axis=0).sum()) * res_u_mm / lim.lamina_vel_max_mm_s
+                t_um = float(variacao(np.where(ab_, Fc_, 0.0))[0].max()) * mu0 * 60.0 / lim.taxa_dose_max_um_min
+                return float(np.clip(t_lam / max(t_lam + t_um, 1e-6), 0.2, 0.9))
             aviso("Sequenciando os arcos em janela deslizante…")
             Acp, Bcp, w = sequenciar_janela(folga_de, dividir)
             f_cg, chaves0 = float("nan"), [list(range(A_.shape[0])) for A_ in Acp]
@@ -1955,10 +2014,30 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
     etapas["espalhamento"] = [melhor[1], melhor[2]]
     modelo_cp.corr = D - Dm
     bnds_w = [(lim.um_por_grau_min * dg, lim.um_por_grau_max * dg) for a in arcos for dg in a["dtheta"]]
+    piso_w = np.array([b_[0] for b_ in bnds_w])
+    teto_w = np.array([lim.um_por_grau_max * dg for a_ in arcos for dg in a_["dtheta"]])
+
+    def repartir(crescer=True):
+        """Tempo de cada intervalo → percurso das lâminas e teto de UM nele. A soma dos tempos é o tempo pedido
+        para o arco: a UM só cresce num intervalo tirando tempo dos outros."""
+        nonlocal bnds_w
+        perc, teto = {}, np.zeros(len(w))
+        teto_atual = np.array([b_[1] for b_ in bnds_w])
+        for k_, a_ in enumerate(arcos):
+            ofs = np.asarray(a_["ofs_w"])
+            no_teto = w[ofs] >= 0.97 * teto_atual[ofs]
+            extra = np.where(no_teto, 0.25 * w[ofs] * 60.0 / lim.taxa_dose_max_um_min, 0.0) if crescer else None
+            t_ = repartir_tempo(Acp[k_], Bcp[k_], w[ofs], a_["dtheta"], lim, float(t_alvo[k_].sum()),
+                                1.5 * float(np.mean(piso_w[ofs])), extra)
+            perc[k_] = lim.lamina_vel_max_mm_s * t_
+            teto[ofs] = t_ * lim.taxa_dose_max_um_min / 60.0
+        teto = np.maximum(np.minimum(teto, teto_w), np.maximum(piso_w, w))
+        bnds_w = [(float(lo_), float(hi_)) for lo_, hi_ in zip(piso_w, teto)]
+        return perc
     if continua:
         # a UM de cada intervalo cabe no tempo dele com a taxa de dose máxima (senão o gantry teria de esperar)
-        um_t = np.concatenate(t_alvo) * lim.taxa_dose_max_um_min / 60.0
-        bnds_w = [(lo_, max(min(hi_, float(m_)), lo_)) for (lo_, hi_), m_ in zip(bnds_w, um_t)]
+        w = np.maximum(w, piso_w)
+        repartir(False)
         w = np.clip(w, [b_[0] for b_ in bnds_w], [b_[1] for b_ in bnds_w])
 
     def otimizar_um(Acp, Bcp, w0):
@@ -2079,26 +2158,6 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
             d_ = calculo.dose_por_um(gg, [cs], colim, modelo, kernels, posicao, permitir_demonstracao,
                                      rapido=True)[cs.nome]
             return fx * I._amostrar_grossa(d_, gg, pts)
-        piso_w = np.array([b_[0] for b_ in bnds_w])
-        teto_w = np.array([lim.um_por_grau_max * dg for a_ in arcos for dg in a_["dtheta"]])
-
-        def repartir(crescer=True):
-            """Tempo de cada intervalo → percurso das lâminas e teto de UM nele. A soma dos tempos é o tempo pedido
-            para o arco: a UM só cresce num intervalo tirando tempo dos outros."""
-            nonlocal bnds_w
-            perc, teto = {}, np.zeros(len(w))
-            teto_atual = np.array([b_[1] for b_ in bnds_w])
-            for k_, a_ in enumerate(arcos):
-                ofs = np.asarray(a_["ofs_w"])
-                no_teto = w[ofs] >= 0.97 * teto_atual[ofs]
-                extra = np.where(no_teto, 0.25 * w[ofs] * 60.0 / lim.taxa_dose_max_um_min, 0.0) if crescer else None
-                t_ = repartir_tempo(Acp[k_], Bcp[k_], w[ofs], a_["dtheta"], lim, float(t_alvo[k_].sum()),
-                                    1.5 * float(np.mean(piso_w[ofs])), extra)
-                perc[k_] = lim.lamina_vel_max_mm_s * t_
-                teto[ofs] = t_ * lim.taxa_dose_max_um_min / 60.0
-            teto = np.maximum(np.minimum(teto, teto_w), np.maximum(piso_w, w))
-            bnds_w = [(float(lo_), float(hi_)) for lo_, hi_ in zip(piso_w, teto)]
-            return perc
 
         def alisar():
             """Passagens em linha reta; a dose dos intervalos mudados vem do motor de novo."""
