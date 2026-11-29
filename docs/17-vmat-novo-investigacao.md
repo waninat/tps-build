@@ -79,6 +79,27 @@ Situação em 28/11/2026. Não clínico. Caso de referência: pelve com cadeias,
 - **Percurso de 20 mm** entre aberturas: restringe demais (HI 0,117, órgãos +8 Gy no teste de 4°).
 - **Jaws Y acompanhando a abertura** (`jaw_y_segue`): sem ganho claro no teste rápido; ficou como opção desligada.
 
+## Resultado (pelve de referência, grade fina, normalizado em D98 = 50,07 Gy como o Monaco)
+
+| | Monaco | VMAT novo (2 arcos, 2°) |
+|---|---|---|
+| HI | 0,071 | 0,075 |
+| Dmax | 110,6% (PTV) | 111,0% (PTV) |
+| CI Paddick | 0,72 | 0,80 |
+| R50 | 7,99 | 6,24 |
+| V50% | 5423 cc | 4235 cc |
+| Dose integral | 403 Gy·L | 376 Gy·L |
+| Reto (média) | 36,8 Gy | 36,1 Gy |
+| Bexiga | 33,7 | 35,9 |
+| Alças | 19,6 | 17,8 |
+| Fêmures | 9,1 / 10,5 | 10,7 / 12,2 |
+| Genitália | 15,2 | 14,0 |
+| UM | 1125 | 560 |
+| Entrega estimada | ~236 s | 432 s |
+
+- Conferência de entrega: os dois arcos entregáveis; menor taxa de dose 8,6 UM/min (mínima 7,8); checklist `vmat_entrega` ok.
+- Otimização: ~34 min neste ambiente (2 núcleos).
+
 ## Pendências
 - **Bexiga e fêmures** ainda acima do Monaco; o fator da redução fica no piso porque a homogeneidade está no limite pedido.
 - **Tempo de entrega:** ~430 s para 2 arcos (Monaco ~236 s), dominado pelos intervalos de movimento.
