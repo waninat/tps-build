@@ -100,9 +100,45 @@ Situação em 28/11/2026. Não clínico. Caso de referência: pelve com cadeias,
 - Conferência de entrega: os dois arcos entregáveis; menor taxa de dose 8,6 UM/min (mínima 7,8); checklist `vmat_entrega` ok.
 - Otimização: ~34 min neste ambiente (2 núcleos).
 
+## Entrega contínua (29/11/2026)
+O "segurar e mover" gastava ~80% do tempo esperando lâmina com a UM mínima (432 s). Agora o padrão é a **entrega contínua**: as lâminas andam e a dose sai em todos os intervalos, com o tempo do arco como restrição.
+
+- **Motor:** o intervalo com lâminas em movimento é a soma de sub-aberturas interpoladas (uma a cada 4 mm de percurso), e não mais uma abertura média parada. Vale para a otimização, a dose final, o Monte Carlo e os arcos importados.
+- **Tempo como restrição:** "Tempo de entrega" na tela (padrão: 4 min por volta completa). O tempo é repartido entre os intervalos; em cada um, o percurso das lâminas e a UM cabem no tempo dele. A UM de um intervalo só cresce tirando tempo dos outros.
+- **Partida por janela deslizante** (1 arco): a fluência de cada setor é varrida pelas lâminas na velocidade que cabe no tempo; depois cada ponto de controle é refeito com a dose exata do motor (o modelo propõe, o motor decide).
+- **Partida por geração de colunas** (2 ou mais arcos): uma abertura por ponto de controle, dentro do alcance das lâminas.
+- **Jaws X acompanhando a janela** (como o Monaco faz nesta máquina): fora da janela a fuga passa a ser lâmina + diafragma. O jaw só anda o que cabe no tempo do intervalo (`jaw_vel_max_mm_s`, 15 mm/s no Precise — a confirmar).
+- **Passagens em linha reta:** pontos de controle só com a UM mínima vão direto de uma abertura útil à outra.
+
+### Resultados na pelve (grade fina, D98 = 50,07 Gy)
+
+| | Monaco | 1 arco, janela + jaws X | 2 arcos, colunas | "Segurar e mover" |
+|---|---|---|---|---|
+| Entrega | ~236 s | 234 s | 232 s | 432 s |
+| UM | 1125 | 982 | 538 | 560 |
+| HI | 0,071 | 0,077 | 0,091 | 0,075 |
+| Dmax | 110,6% | 110,6% | 112,5% | 111,0% |
+| CI Paddick | 0,72 | 0,72 | 0,74 | 0,80 |
+| R50 | 7,99 | 7,12 | 6,51 | 6,24 |
+| Reto | 36,8 | 36,4 | 36,2 | 36,1 |
+| Bexiga | 33,7 | 37,1 | 37,6 | 35,9 |
+| Alças | 19,6 | 19,2 | 18,2 | 17,8 |
+| Fêmures | 9,1 / 10,5 | 12,7 / 11,2 | 9,7 / 11,5 | 10,7 / 12,2 |
+| Genitália | 15,2 | 12,9 | 14,8 | 14,0 |
+
+Todos entregáveis pela conferência (`verificar_entrega`).
+
+### O que foi testado na entrega contínua
+- **1 arco por colunas** (sem a janela): muito pior (custo 0,052 contra 0,022).
+- **2 arcos em janela, cada um varrendo metade do campo** (mesmo colimador): bom sem limite de UM (HI 0,077, Paddick 0,78), mas a UM foi a 1353 e a entrega a 308 s; preso ao tempo, parte muito mal e não recupera em 6 varreduras.
+- **Repartir o tempo e alisar as passagens** nos 2 arcos por colunas: ganho pequeno (HI 0,092 → 0,091).
+- **O Monaco** neste caso: 2 passadas de ~333°, 118 s cada; percurso mediano de 13 mm por intervalo; 71% dos intervalos limitados pela lâmina e 29% pela taxa de dose; jaws X colados na janela.
+
 ## Pendências
-- **Bexiga e fêmures** ainda acima do Monaco; o fator da redução fica no piso porque a homogeneidade está no limite pedido.
-- **Tempo de entrega:** ~430 s para 2 arcos (Monaco ~236 s), dominado pelos intervalos de movimento.
+- **Bexiga e fêmures** ainda acima do Monaco em 2–3,5 Gy na entrega contínua.
+- **Fluência que cabe no tempo:** a etapa de fluência não conhece o tempo; a janela parte de uma fluência que pede mais UM do que cabe (limitar a variação da fluência por setor).
+- **2 arcos em janela** dentro do tempo.
+- O fator da redução fica no piso porque a homogeneidade está no limite pedido.
 - **Tempo de otimização:** o motor por intervalo na grade grossa domina; GPU ou mais núcleos.
 - **Taxa de dose discreta** do Precise e UM mínima por cm de lâmina: ainda fora da otimização.
 - **Validação** em outros sítios (próstata, cabeça e pescoço, mama, SBRT).

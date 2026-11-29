@@ -127,3 +127,66 @@ def test_abertura_nao_fecha_par_que_nao_alcanca():
     fb = (np.full(40, 25.0), np.full(40, 55.0))
     a, b, abertos, preco = V._melhor_abertura(gm, ab, u, colim, -60.0, 60.0, fa, fb)
     assert np.all(a[14:26] <= -25.0 + 1.3) and np.all(b[14:26] >= 25.0 - 1.3)      # ficou aberto no mínimo alcançável
+
+
+# ---- entrega contínua (lâminas andando com dose em todos os intervalos)
+def test_intervalo_em_movimento_vira_subaberturas():
+    from tps.planejamento import calculo
+    from tps.planejamento.modelo import Campo
+    pc = [{"gantry": 0.0, "mlc_a": [-20.0, -20.0], "mlc_b": [0.0, 0.0], "jaw_x": None, "jaw_y": [-10, 10], "mw": 0.0},
+          {"gantry": 2.0, "mlc_a": [-4.0, -20.0], "mlc_b": [16.0, 0.0], "jaw_x": None, "jaw_y": [-10, 10], "mw": 0.6},
+          {"gantry": 4.0, "mlc_a": [-4.0, -20.0], "mlc_b": [16.0, 0.0], "jaw_x": None, "jaw_y": [-10, 10], "mw": 1.0}]
+    c = Campo("A", 0.0, arco_fim=4.0, sentido="CW", pontos_controle=pc)
+    its = calculo.intervalos_arco(c)
+    comps = its[0]["componentes"]
+    assert len(comps) == 4 and abs(sum(q["peso"] for q in comps) - 0.6) < 1e-9      # 16 mm de percurso: 4 sub-aberturas
+    assert comps[0]["mlc_a"][0] == pytest.approx(-18.0) and comps[-1]["mlc_a"][0] == pytest.approx(-6.0)
+    assert "componentes" not in its[1]                                             # lâminas paradas: abertura única
+
+
+def test_repartir_tempo_cabe_no_arco():
+    lim = V.LimitesVMAT()
+    A = np.zeros((11, 4))
+    B = np.full((11, 4), 30.0)
+    A[5] = -20.0                                    # dois intervalos com 20 mm de percurso (1 s cada)
+    w = np.full(10, 0.2)
+    w[3] = 8.0                                      # 8 UM a 500 UM/min = 0,96 s
+    t = V.repartir_tempo(A, B, w, np.full(10, 2.0), lim, 10.0, 0.3)
+    assert t.sum() == pytest.approx(10.0, abs=1e-6)
+    assert t[4] >= 1.0 - 1e-9 and t[5] >= 1.0 - 1e-9 and t[3] >= 0.96
+    assert t[3] > t[0]                              # quem entrega dose recebe mais tempo que a passagem
+    assert np.all(t >= 2.0 / lim.gantry_vel_max_graus_s - 1e-9)
+    t2 = V.repartir_tempo(A, B, w, np.full(10, 2.0), lim, 3.0, 0.3)   # tempo pedido impossível: fica a necessidade
+    assert t2.sum() > 3.0
+
+
+def test_alisar_passagem_em_linha_reta():
+    colim = _colim()
+    n = colim.n_pares
+    A = np.tile(np.linspace(-40, -40, n), (7, 1))
+    B = A + 30.0
+    A[6], B[6] = A[0] + 30.0, B[0] + 30.0
+    A[3], B[3] = A[0] - 9.0, B[0] - 9.0             # ponto de passagem fora do caminho
+    w = np.array([5.0, 0.2, 0.2, 0.2, 0.2, 5.0])
+    mud = V.alisar_passagem(A, B, w, 0.3, colim, -100.0, 100.0)
+    assert 3 in mud and 0 not in mud and 6 not in mud
+    assert np.allclose(A[3], 0.5 * (A[1] + A[5]), atol=0.6)
+    assert np.allclose(A[1:6], A[1], atol=0.6)      # a passagem não passeia
+
+
+def test_jaws_x_acompanham_sem_cobrir_par_aberto():
+    colim = _colim()
+    n = colim.n_pares
+    lim = V.LimitesVMAT(jaw_vel_max_mm_s=15.0)
+    A = np.full((4, n), -2.5)
+    B = np.full((4, n), 2.5)                         # fechados (vão mínimo)
+    meio = slice(n // 2 - 2, n // 2 + 2)
+    for q, x in enumerate((-60.0, -40.0, 20.0, 40.0)):
+        A[q, meio], B[q, meio] = x, x + 20.0
+    jy = (float(colim.limites_laminas[0]), float(colim.limites_laminas[-1]))
+    J = V.jaws_x_do_arco(A, B, colim, (-100.0, 100.0), jy, np.full(3, 2.0), lim)
+    for q in range(4):
+        assert J[q, 0] <= A[q, meio].min() and J[q, 1] >= B[q, meio].max()
+    t = V.tempos_intervalos(A, B, np.full(3, 2.0), lim)
+    assert np.all(np.abs(np.diff(J, axis=0)).max(axis=1) <= lim.jaw_vel_max_mm_s * t + 0.11)
+    assert J[0, 1] < 0 and J[3, 0] > 0               # o jaw fecha fora da janela

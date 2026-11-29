@@ -2315,6 +2315,15 @@ class Sessao:
                 nuc = e.mascara.copy() if nuc is None else (nuc | e.mascara)
         return red, nuc
 
+    def _tempo_vmat(self, vm: dict) -> float:
+        """Tempo total de entrega pedido para os arcos (s): o da tela ou 4 min para uma volta completa ou mais
+        (arcos parciais: proporcional ao ângulo)."""
+        from tps.planejamento import vmat as V
+        if vm.get("tempo_entrega_s"):
+            return float(vm["tempo_entrega_s"])
+        graus = sum(V.comprimento_arco(c.gantry, c.arco_fim, c.sentido) for c in self.plano.campos if c.e_arco)
+        return 240.0 * min(1.0, max(graus, 60.0) / 360.0)
+
     def _otimizar_vmat(self, vm: dict, corpo) -> dict:
         """VMAT nos arcos do plano. SRS-VMT-001."""
         from tps.planejamento import vmat as V
@@ -2340,7 +2349,8 @@ class Sessao:
                                 polimento_fino=bool(vm.get("polimento_fino", False)),
                                 entrega=str(vm.get("entrega") or "continua"),
                                 fator_tempo=float(vm.get("fator_tempo", 2.0) or 2.0),
-                                partida=str(vm.get("partida") or "colunas"))
+                                tempo_entrega_s=None if vm.get("fator_tempo") else self._tempo_vmat(vm),
+                                partida=str(vm.get("partida") or "auto"))
         except ValueError as ex:
             raise ErroUsuario(str(ex)) from ex
         finally:

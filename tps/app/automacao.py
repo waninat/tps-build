@@ -655,7 +655,7 @@ def _fazer_plano(s, gr: dict, sit: str, tec: str, pc: dict, rotulo: str | None =
             ini, fim = (295.0, 135.0) if lado == "E" else (225.0, 65.0)
             s.campos_vmat(n_arcos=2, inicio=ini, fim=fim, alvo=conf)
         else:
-            s.campos_vmat(n_arcos=3 if tentativa >= 2 else 2, alvo=conf)
+            s.campos_vmat(n_arcos=2 if tentativa >= 2 else 1, alvo=conf)    # 1 arco em janela deslizante: o melhor em 4 min
     else:
         s.campos_imrt(9 if tentativa >= 2 else 7, alvo=conf)
     texto = (f"{sit.replace('_', ' ')}; {p0['dose_gy']:g} Gy em {p0['fracoes']} frações; alvos: "
