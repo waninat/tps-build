@@ -2372,7 +2372,7 @@ class Sessao:
         try:
             r = V.otimizar_vmat(p, g, self.doses_um, objs, corpo, m.colim, m.modelo, V.LimitesVMAT.da_maquina(m.raw),
                                 reduzir=reduzir, nucleo=nucleo,
-                                razao_alvo=1.0 + float(vm.get("heterogeneidade_pct", 7.0)) / 100.0,
+                                razao_alvo=1.0 + float(vm.get("heterogeneidade_pct", 10.0)) / 100.0,
                                 aperto_queda=float(vm.get("aperto_queda", 1.0) or 1.0),
                                 setor_graus=float(vm.get("setor_graus", 24)), iteracoes=int(vm.get("iteracoes", 6)),
                                 peso_nto=float(vm.get("peso_nto", 1.0)), progresso=prog, evitar=evitar,

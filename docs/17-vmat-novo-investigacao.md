@@ -153,6 +153,27 @@ Todos entregáveis pela conferência (`verificar_entrega`).
 
 Depois dessas rodadas o tempo dos arcos ganhou 4% de folga para a normalização final (a alta qualidade tinha passado de 300 para 308 s).
 
+### Heterogeneidade de 10% e objetivos próprios (29/11/2026, fim da tarde; versão 0.9.12)
+Método padrão (1 arco), mesma pelve:
+
+| | Monaco | 7,5% | 10% (novo padrão) | 7,5% + objetivos de bexiga e fêmures |
+|---|---|---|---|---|
+| Entrega | ~236 s | 234 s | 224 s | 218 s |
+| HI | 0,071 | 0,081 | 0,098 | 0,096 |
+| Dmax | 110,6% | 111,2% | 113,5% | 114,2% |
+| CI Paddick | 0,72 | 0,75 | 0,76 | 0,72 |
+| R50 | 7,99 | 7,02 | 6,71 | 6,91 |
+| Reto | 36,8 | 36,0 | 34,1 | 36,0 |
+| Bexiga | 33,7 | 36,1 | 33,0 | 32,1 |
+| Alças | 19,6 | 19,1 | 18,5 | 19,0 |
+| Fêmures | 9,1 / 10,5 | 11,8 / 11,2 | 10,4 / 10,6 | 8,1 / 8,1 |
+| Genitália | 15,2 | 13,4 | 10,8 | 13,5 |
+
+- **Com 7,5% o fator da redução fica no piso** (o alvo não chega à homogeneidade pedida), e os órgãos ficam com o que sobra. Por isso mudar o peso dos órgãos na redução (`prioridades` ×3) não muda nada.
+- **Com 10% a redução entra de fato** (fator 0,06): todos os órgãos caem. O padrão da tela e da sessão passou a 10%.
+- **Objetivos próprios** (dose média da bexiga ≤ 30 Gy, peso 3; fêmures ≤ 8 Gy, peso 2) puxam esses órgãos para baixo do Monaco, mas passam por cima da heterogeneidade pedida (HI 0,096 com 7,5% pedido).
+- **Agility (fantoma):** o método padrão roda e passa na conferência de entrega (130 s).
+
 ### O que foi testado na entrega contínua
 - **1 arco por colunas** (sem a janela): muito pior (custo 0,052 contra 0,022).
 - **2 arcos em janela, cada um varrendo metade do campo** (mesmo colimador): bom sem limite de UM (HI 0,077, Paddick 0,78), mas a UM foi a 1353 e a entrega a 308 s; preso ao tempo, parte muito mal e não recupera em 6 varreduras.
