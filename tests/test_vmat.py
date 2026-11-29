@@ -207,6 +207,25 @@ def test_vmat_de_ponta_a_ponta(cli, monkeypatch):
     assert all(len(cp.BeamLimitingDevicePositionSequence) == 3 for cp in cps)        # ASYMX, ASYMY, MLCX
 
 
+def test_alta_qualidade_duas_passadas_com_o_mesmo_colimador(cli):
+    from tps.app.servidor import SESSOES
+    c, sid, _ = cli
+    _ok(c.post(f"/api/{sid}/plano", json={"rotulo": "ALTA", "dose_total": 50, "fracoes": 25, "alvo": "PTV_fantoma"}))
+    _ok(c.post(f"/api/{sid}/vmat/arcos", json={"n": 1, "inicio": 181, "fim": 179, "sentido": "CW", "margem_mm": 5}))
+    s = SESSOES[sid]
+    assert s._tempo_vmat({}) == pytest.approx(240 * 358 / 360, abs=1)
+    s._arcos_alta_qualidade()                                   # 1 arco: cria a volta
+    a1, a2 = [x for x in s.plano.campos if x.e_arco]
+    assert (a2.gantry, a2.arco_fim, a2.sentido) == (a1.arco_fim, a1.gantry, "CC") and a2.colimador == a1.colimador
+    assert a2.nome != a1.nome and not a2.pontos_controle
+    assert s._tempo_vmat({"qualidade": "alta"}) == pytest.approx(300 * 716 / 720, abs=1)
+    assert s._tempo_vmat({"qualidade": "alta", "tempo_entrega_s": 400}) == 400
+    s.campos_vmat(n_arcos=2, alvo="PTV_fantoma")               # 2 arcos com colimadores diferentes: iguala
+    s._arcos_alta_qualidade()
+    a1, a2 = [x for x in s.plano.campos if x.e_arco]
+    assert a2.colimador == a1.colimador
+
+
 def test_gradiente_do_modelo_por_intervalo():
     from tps.planejamento.calculo import GradeDose
     col = _colim("oncomed_synergy_154828")

@@ -1605,7 +1605,8 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
     if tempo_entrega_s:
         t_gantry = sum(float(np.sum(a_["dtheta"])) for a_ in arcos) / lim.gantry_vel_max_graus_s
         fator_tempo = max(float(tempo_entrega_s) / max(t_gantry, 1e-6), 1.0)
-    t_alvo = [np.asarray(a_["dtheta"], float) / lim.gantry_vel_max_graus_s * max(float(fator_tempo), 1.0)
+    # 4% de folga: a normalização final costuma subir a UM alguns por cento
+    t_alvo = [np.asarray(a_["dtheta"], float) / lim.gantry_vel_max_graus_s * max(0.96 * float(fator_tempo), 1.0)
               for a_ in arcos]
     perc_cp = {k_: float(lim.lamina_vel_max_mm_s * np.mean(t_)) for k_, t_ in enumerate(t_alvo)}
     janela = continua and partida == "janela"
