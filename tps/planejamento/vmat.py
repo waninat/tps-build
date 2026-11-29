@@ -1089,7 +1089,7 @@ def refinar_continuo(arcos, modelo: "ModeloIntervalos", custo, colim: Colimacao,
 
     Um ponto de controle por vez: tira metade da dose dos dois intervalos que ele toca, calcula no modelo o mapa de
     preços do que falta e gera a melhor abertura para aquele gantry, dentro do que as lâminas alcançam a partir dos
-    dois pontos vizinhos no tempo do intervalo (percurso_mm[arco]). A dose dos dois intervalos com as lâminas em
+    dois pontos vizinhos no tempo de cada intervalo (percurso_mm[arco]: um valor ou um por intervalo). A dose dos dois intervalos com as lâminas em
     movimento vem do motor (motor(k, j, a0, b0, a1, b1) → dose por UM) e as UM são reotimizadas com a matriz exata.
     A troca só fica se o custo cair. Devolve (Acp, Bcp, w, M, custo, trocas)."""
     t0 = time.time()
@@ -1132,10 +1132,10 @@ def refinar_continuo(arcos, modelo: "ModeloIntervalos", custo, colim: Colimacao,
             for o in os_:
                 D_sem = D_sem - 0.5 * w[o] * M[:, o]
             _, gD = custo(D_sem)
-            d = percurso_mm[k]
             fa = fb = None
             for qv in (q - 1, q + 1):
                 if 0 <= qv <= N:
+                    d = float(np.asarray(percurso_mm[k], float).reshape(-1)[min(qv, q) if np.ndim(percurso_mm[k]) else 0])
                     la, ha, lb, hb = Acp[k][qv] - d, Acp[k][qv] + d, Bcp[k][qv] - d, Bcp[k][qv] + d
                     fa = (la, ha) if fa is None else (np.maximum(fa[0], la), np.minimum(fa[1], ha))
                     fb = (lb, hb) if fb is None else (np.maximum(fb[0], lb), np.minimum(fb[1], hb))
@@ -1168,6 +1168,54 @@ def refinar_continuo(arcos, modelo: "ModeloIntervalos", custo, colim: Colimacao,
             break
     w, f_atual = mestre(w, 200)
     return Acp, Bcp, w, M, f_atual, aceitas
+
+
+def repartir_tempo(A: np.ndarray, B: np.ndarray, wk: np.ndarray, dtheta: np.ndarray, lim: LimitesVMAT,
+                   tempo_s: float, um_util: float) -> np.ndarray:
+    """Reparte o tempo do arco pelos intervalos (entrega contínua). Cada intervalo precisa de pelo menos o tempo do
+    gantry, o das lâminas que já andam nele e o da UM dele na taxa máxima; a sobra vai por igual para os intervalos
+    (os que entregam dose — UM > um_util — recebem o dobro dos de passagem). Devolve o tempo de cada intervalo; a
+    soma é tempo_s (ou a soma das necessidades, se já passa disso)."""
+    perc = np.maximum(np.abs(np.diff(A, axis=0)), np.abs(np.diff(B, axis=0))).max(axis=1)
+    need = np.maximum.reduce([np.asarray(dtheta, float) / lim.gantry_vel_max_graus_s,
+                              perc / lim.lamina_vel_max_mm_s,
+                              np.asarray(wk, float) * 60.0 / lim.taxa_dose_max_um_min])
+    if need.sum() >= tempo_s:
+        return need
+    parte = np.where(np.asarray(wk) > um_util, 1.0, 0.5)
+    lo_, hi_ = 0.0, 4.0 * tempo_s / len(need)
+    for _ in range(50):
+        tau = 0.5 * (lo_ + hi_)
+        if np.maximum(need, tau * parte).sum() > tempo_s:
+            hi_ = tau
+        else:
+            lo_ = tau
+    return np.maximum(need, lo_ * parte)
+
+
+def alisar_passagem(A: np.ndarray, B: np.ndarray, wk: np.ndarray, um_util: float, colim: Colimacao, lo: float,
+                    hi: float) -> list[int]:
+    """Pontos de controle de passagem (os dois intervalos vizinhos só com a UM mínima): as lâminas vão em linha reta
+    da última abertura que entrega dose até a próxima, em vez de passear — o tempo que sobra vai para os intervalos
+    que entregam. Altera A e B no lugar; devolve os pontos mudados."""
+    n = A.shape[0]
+    util = np.zeros(n, bool)
+    util[0] = util[-1] = True
+    forte = np.asarray(wk) > um_util
+    util[:-1] |= forte
+    util[1:] |= forte
+    us = np.nonzero(util)[0]
+    mudou = []
+    for q0, q1 in zip(us[:-1], us[1:]):
+        for q in range(q0 + 1, q1):
+            t = (q - q0) / float(q1 - q0)
+            a = (1.0 - t) * A[q0] + t * A[q1]
+            b = (1.0 - t) * B[q0] + t * B[q1]
+            reparar(a, b, colim, lo, hi, (b - a) > colim.gap_minimo_mm + 0.5)
+            if np.abs(a - A[q]).max() > 0.5 or np.abs(b - B[q]).max() > 0.5:
+                A[q], B[q] = a, b
+                mudou.append(q)
+    return mudou
 
 
 def otimizar_pontos(arcos, Acp, Bcp, w, modelo: ModeloIntervalos, custo, colim, lim: LimitesVMAT, linhas_arco,
@@ -1330,7 +1378,7 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
                   dinamico: bool = True, folga: float = 0.35,
                   reduzir: list | None = None, nucleo: np.ndarray | None = None, razao_alvo: float = 1.055,
                   fator_reducao: float | None = None,
-                  aperto_queda: float = 1.0, peso_faixa: float = 3.0, metodo: str = "colunas", iter_nivel: int = 60, progressivo: bool = False, polimentos: int = 0, peso_tecido: float = 1.0, jaw_y_segue: bool = False, entrega: str = "continua", fator_tempo: float = 2.0, _so_sequenciar: bool = False, _diag: dict | None = None) -> ResultadoVMAT:
+                  aperto_queda: float = 1.0, peso_faixa: float = 3.0, metodo: str = "colunas", iter_nivel: int = 60, progressivo: bool = False, polimentos: int = 0, peso_tecido: float = 1.0, jaw_y_segue: bool = False, entrega: str = "continua", fator_tempo: float = 2.0, partida: str = "colunas", _so_sequenciar: bool = False, _diag: dict | None = None) -> ResultadoVMAT:
     """Otimiza os arcos do plano (campos com arco_fim/sentido). objetivos: imrt.Objetivo. evitar: [(nome, máscara,
     modo)]; flash_mm > 0 liga o auto-flash.
     reduzir: [(nome, máscara, peso)] — órgãos em que a dose é empurrada para o mais baixo possível (redução
@@ -1580,53 +1628,10 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
     if _so_sequenciar:
         metodo = "janela"
     Fquant, Fslot, _dump = np.zeros(mod.n), np.zeros(mod.n), []
-    if metodo == "colunas":
-        # ---- 2. arcos por geração de colunas (cada abertura no seu gantry, com o custo completo)
-        # aberturas iniciais por setor com coeficientes típicos; a dose do motor de parte dos intervalos calibra o
-        # modelo (penumbra, espalhamento, fração aberta, transmissão, fora do campo) e as aberturas são refeitas
-        modelo_cp.nucleos = [(None, 0.65), (15.0, 0.27), (60.0, 0.08)]
-        modelo_cp.transm = max(modelo_cp.transm, 0.02)
-        modelo_cp.c_fora = 0.6
-        agr = "setor" if progressivo else ("continuo" if continua else "segurar")
-        # entrega contínua: tempo de cada intervalo e o que as lâminas andam nele
-        t_alvo = [np.asarray(a_["dtheta"], float) / lim.gantry_vel_max_graus_s * max(float(fator_tempo), 1.0)
-                  for a_ in arcos]
-        perc_cp = {k_: float(lim.lamina_vel_max_mm_s * np.mean(t_)) for k_, t_ in enumerate(t_alvo)}
-        etapas["entrega"] = {"modo": agr, "percurso_por_intervalo_mm": round(perc_cp[0], 1),
-                             "tempo_alvo_s": [round(float(t_.sum()), 1) for t_ in t_alvo]}
-        passo_cg = 3 if progressivo else 6
-        Acp, Bcp, w, f_cg, chaves0 = gerar_por_colunas(arcos, modelo_cp, custo, colim, lim, limites_x, aviso=aviso,
-                                                       agrupar=agr, por_passo=(20 if continua else 10) if not progressivo else 3,
-                                                       iter_mestre=12, percurso_cp_mm=perc_cp)
-        etapas["colunas_modelo_1"] = round(f_cg, 5)
-        quais, cs_l = [], []
-        for n_it, item in enumerate(modelo_cp.itens):
-            k, j, o = item[0], item[1], item[2]
-            if n_it % 3:
-                continue
-            c, angs = arcos[k]["campo"], arcos[k]["angs"]
-            d_ang = (angs[j + 1] - angs[j] + 180.0) % 360.0 - 180.0
-            jx, jy = jaws[k]
-            cs_l.append(Campo(f"{c.nome}#{j:03d}", float((angs[j] + d_ang / 2) % 360.0), c.colimador, c.mesa,
-                              c.isocentro_mm, jaw_x=jx, jaw_y=jy,
-                              mlc_a=(0.5 * (Acp[k][j] + Acp[k][j + 1])).tolist(),
-                              mlc_b=(0.5 * (Bcp[k][j] + Bcp[k][j + 1])).tolist()))
-            quais.append(n_it)
-        am_c = amostrar(cs_l, "Calibrando o modelo rápido com o motor", rapido=True)
-        etapas["calibracao"] = modelo_cp.calibrar({n_it: fx * am_c[cs.nome] for n_it, cs in zip(quais, cs_l)},
-                                                  Acp, Bcp)
-        aviso(f"Modelo calibrado: {etapas['calibracao']}")
-        Acp, Bcp, w, f_cg, chaves0 = gerar_por_colunas(arcos, modelo_cp, custo, colim, lim, limites_x, aviso=aviso,
-                                                       agrupar=agr, por_passo=2 * passo_cg if continua else passo_cg,
-                                                       percurso_cp_mm=perc_cp)
-        etapas["colunas_modelo"] = round(f_cg, 5)
-        etapas["colunas_modelo_pontos"] = round(float(custo(modelo_cp.avaliar(Acp, Bcp, w))[0]), 5)
-    else:
-        # ---- 2. sequenciamento em arco
-        aviso("Sequenciando os arcos…")
+
+    def sequenciar_janela(folga_de=None):
+        """Janela deslizante por setor a partir da fluência dos setores → (A, B por arco, UM por intervalo)."""
         Acp, Bcp, w = [], [], np.zeros(nW)
-        Fquant, Fslot = np.zeros(mod.n), np.zeros(mod.n)
-        _dump = []
         for k, arco in enumerate(arcos):
             N = len(arco["setor_int"])
             A = np.zeros((N + 1, colim.n_pares))
@@ -1646,7 +1651,7 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
                 nslots = max(nint // 2, 1) if segurar else nint
                 if dinamico and not segurar:
                     ap, delta = sequenciar_dinamico(Fc, ab, u, nslots, 1 if q % 2 == 0 else -1, colim, lo, hi, parado,
-                                                    folga=folga)
+                                                    folga=folga_de(k, cs, nint) if folga_de else folga)
                 else:
                     ap, delta = sequenciar_setor(Fc, ab, u, nslots, 1 if q % 2 == 0 else -1, colim, lo, hi, parado)
                 if _so_sequenciar:
@@ -1681,6 +1686,68 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
                 A[N], B[N] = A[N - 1], B[N - 1]
             Acp.append(A)
             Bcp.append(B)
+        return Acp, Bcp, w
+
+    if metodo == "colunas":
+        # ---- 2. arcos por geração de colunas (cada abertura no seu gantry, com o custo completo)
+        # aberturas iniciais por setor com coeficientes típicos; a dose do motor de parte dos intervalos calibra o
+        # modelo (penumbra, espalhamento, fração aberta, transmissão, fora do campo) e as aberturas são refeitas
+        modelo_cp.nucleos = [(None, 0.65), (15.0, 0.27), (60.0, 0.08)]
+        modelo_cp.transm = max(modelo_cp.transm, 0.02)
+        modelo_cp.c_fora = 0.6
+        agr = "setor" if progressivo else ("continuo" if continua else "segurar")
+        # entrega contínua: tempo de cada intervalo e o que as lâminas andam nele
+        t_alvo = [np.asarray(a_["dtheta"], float) / lim.gantry_vel_max_graus_s * max(float(fator_tempo), 1.0)
+                  for a_ in arcos]
+        perc_cp = {k_: float(lim.lamina_vel_max_mm_s * np.mean(t_)) for k_, t_ in enumerate(t_alvo)}
+        etapas["entrega"] = {"modo": agr, "percurso_por_intervalo_mm": round(perc_cp[0], 1),
+                             "tempo_alvo_s": [round(float(t_.sum()), 1) for t_ in t_alvo]}
+        passo_cg = 3 if progressivo else 6
+        janela = continua and partida == "janela"
+        if janela:
+            # partida por janela deslizante: a fluência de cada setor é varrida pelas lâminas dentro do setor, na
+            # velocidade que cabe no tempo do arco (janela mais estreita e mais UM quando o setor é largo)
+            def folga_de(k_, cs_, nint_):
+                ab_ = mapas[cs_.nome][2]
+                larg = float(ab_.any(axis=0).sum()) * res_u_mm
+                return float(np.clip(larg / max(nint_ * perc_cp[k_], 1e-6), folga, 0.85))
+            aviso("Sequenciando os arcos em janela deslizante…")
+            Acp, Bcp, w = sequenciar_janela(folga_de)
+            f_cg, chaves0 = float("nan"), [list(range(A_.shape[0])) for A_ in Acp]
+        else:
+            Acp, Bcp, w, f_cg, chaves0 = gerar_por_colunas(arcos, modelo_cp, custo, colim, lim, limites_x, aviso=aviso,
+                                                           agrupar=agr,
+                                                           por_passo=(20 if continua else 10) if not progressivo else 3,
+                                                           iter_mestre=12, percurso_cp_mm=perc_cp)
+        etapas["colunas_modelo_1"] = round(f_cg, 5)
+        quais, cs_l = [], []
+        for n_it, item in enumerate(modelo_cp.itens):
+            k, j, o = item[0], item[1], item[2]
+            if n_it % 3:
+                continue
+            c, angs = arcos[k]["campo"], arcos[k]["angs"]
+            d_ang = (angs[j + 1] - angs[j] + 180.0) % 360.0 - 180.0
+            jx, jy = jaws[k]
+            cs_l.append(Campo(f"{c.nome}#{j:03d}", float((angs[j] + d_ang / 2) % 360.0), c.colimador, c.mesa,
+                              c.isocentro_mm, jaw_x=jx, jaw_y=jy,
+                              mlc_a=(0.5 * (Acp[k][j] + Acp[k][j + 1])).tolist(),
+                              mlc_b=(0.5 * (Bcp[k][j] + Bcp[k][j + 1])).tolist()))
+            quais.append(n_it)
+        am_c = amostrar(cs_l, "Calibrando o modelo rápido com o motor", rapido=True)
+        etapas["calibracao"] = modelo_cp.calibrar({n_it: fx * am_c[cs.nome] for n_it, cs in zip(quais, cs_l)},
+                                                  Acp, Bcp)
+        aviso(f"Modelo calibrado: {etapas['calibracao']}")
+        if not janela:
+            Acp, Bcp, w, f_cg, chaves0 = gerar_por_colunas(arcos, modelo_cp, custo, colim, lim, limites_x,
+                                                           aviso=aviso, agrupar=agr,
+                                                           por_passo=2 * passo_cg if continua else passo_cg,
+                                                           percurso_cp_mm=perc_cp)
+        etapas["colunas_modelo"] = round(f_cg, 5)
+        etapas["colunas_modelo_pontos"] = round(float(custo(modelo_cp.avaliar(Acp, Bcp, w))[0]), 5)
+    else:
+        # ---- 2. sequenciamento em arco
+        aviso("Sequenciando os arcos…")
+        Acp, Bcp, w = sequenciar_janela()
     w = np.clip(w, np.concatenate([lim.um_por_grau_min * a["dtheta"] for a in arcos]),
                 np.concatenate([lim.um_por_grau_max * a["dtheta"] for a in arcos]))
     # faixa de cada par em cada ponto de controle (abertura do setor do ponto); fora dela o modelo rápido não enxerga
@@ -1915,10 +1982,46 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
             d_ = calculo.dose_por_um(gg, [cs], colim, modelo, kernels, posicao, permitir_demonstracao,
                                      rapido=True)[cs.nome]
             return fx * I._amostrar_grossa(d_, gg, pts)
+        piso_w = np.array([b_[0] for b_ in bnds_w])
+        teto_w = np.array([lim.um_por_grau_max * dg for a_ in arcos for dg in a_["dtheta"]])
+
+        def repartir(folga_um):
+            """Tempo de cada intervalo → percurso das lâminas e teto de UM nele (o tempo total do arco não muda)."""
+            nonlocal bnds_w
+            perc, teto = {}, np.zeros(len(w))
+            for k_, a_ in enumerate(arcos):
+                ofs = np.asarray(a_["ofs_w"])
+                t_ = repartir_tempo(Acp[k_], Bcp[k_], w[ofs], a_["dtheta"], lim, float(t_alvo[k_].sum()),
+                                    1.5 * float(np.mean(piso_w[ofs])))
+                perc[k_] = lim.lamina_vel_max_mm_s * t_
+                teto[ofs] = t_ * lim.taxa_dose_max_um_min / 60.0 * folga_um
+            teto = np.maximum(np.minimum(teto, teto_w), np.maximum(piso_w, w))
+            bnds_w = [(float(lo_), float(hi_)) for lo_, hi_ in zip(piso_w, teto)]
+            return perc
+
+        def alisar():
+            """Passagens em linha reta; a dose dos intervalos mudados vem do motor de novo."""
+            n_m = 0
+            for k_, a_ in enumerate(arcos):
+                ofs = np.asarray(a_["ofs_w"])
+                lo_, hi_ = limites_x[k_]
+                qs = alisar_passagem(Acp[k_], Bcp[k_], w[ofs], 1.5 * float(np.mean(piso_w[ofs])), colim, lo_, hi_)
+                for j in sorted({j for q in qs for j in (q - 1, q) if 0 <= j < len(ofs)}):
+                    M[:, ofs[j]] = motor_movimento(k_, j, Acp[k_][j], Bcp[k_][j], Acp[k_][j + 1], Bcp[k_][j + 1])
+                    n_m += 1
+            return n_m
         for v_ in range(iteracoes):
             if continua:
+                if v_ > 0:
+                    aviso("Alisando as passagens das lâminas…")
+                    etapas.setdefault("passagens_alisadas", []).append(alisar())
+                perc_v = repartir(1.3)
                 Acp, Bcp, w, M, f_ref, n_tr = refinar_continuo(arcos, modelo_cp, custo, colim, limites_x, Acp, Bcp, w,
-                                                               M, motor_movimento, bnds_w, perc_cp, 1, aviso)
+                                                               M, motor_movimento, bnds_w, perc_v, 1, aviso)
+                if v_ == iteracoes - 1 or n_tr == 0:
+                    aviso("Alisando as passagens das lâminas…")
+                    etapas.setdefault("passagens_alisadas", []).append(alisar())
+                    repartir(1.0)                       # tetos de UM exatos: o arco cabe no tempo pedido
             else:
                 Acp, Bcp, w, M, f_ref, n_tr = refinar_por_colunas(arcos, modelo_cp, custo, colim, lim, limites_x, Acp,
                                                                   Bcp, w, M, motor_abertura, 1, aviso)

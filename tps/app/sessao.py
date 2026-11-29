@@ -2339,7 +2339,8 @@ class Sessao:
                                 espacamento_cp_graus=float(vm["espacamento_cp"]) if vm.get("espacamento_cp") else None,
                                 polimento_fino=bool(vm.get("polimento_fino", False)),
                                 entrega=str(vm.get("entrega") or "continua"),
-                                fator_tempo=float(vm.get("fator_tempo", 2.0) or 2.0))
+                                fator_tempo=float(vm.get("fator_tempo", 2.0) or 2.0),
+                                partida=str(vm.get("partida") or "colunas"))
         except ValueError as ex:
             raise ErroUsuario(str(ex)) from ex
         finally:
