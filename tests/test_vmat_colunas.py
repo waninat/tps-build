@@ -190,3 +190,22 @@ def test_jaws_x_acompanham_sem_cobrir_par_aberto():
     t = V.tempos_intervalos(A, B, np.full(3, 2.0), lim)
     assert np.all(np.abs(np.diff(J, axis=0)).max(axis=1) <= lim.jaw_vel_max_mm_s * t + 0.11)
     assert J[0, 1] < 0 and J[3, 0] > 0               # o jaw fecha fora da janela
+
+
+def test_protecoes_3d_a_partir_das_restricoes_que_falharam():
+    from types import SimpleNamespace as NS
+    from tps.app.automacao import _protecoes_3d
+    m = np.zeros((4, 10, 10), bool)
+    m[:, :5, :] = True                                           # 200 voxels × 0,5 cm³ = 100 cm³
+    s = NS(estruturas={"RETO": NS(mascara=m), "ALCAS": NS(mascara=m), "PTV": NS(mascara=m)}, grade=NS(voxel_cc=0.5))
+    falhas = [{"estrutura": "RETO", "tg263": "Rectum", "metrica": "V50Gy", "op": "<=", "limite": 50.0, "unidade": "%"},
+              {"estrutura": "ALCAS", "tg263": "Bag_Bowel", "metrica": "V45Gy (cm³)", "op": "<=", "limite": 40.0,
+               "unidade": "cm³"},
+              {"estrutura": "RETO", "tg263": "Rectum", "metrica": "Dmean", "op": "<=", "limite": 40.0, "unidade": "Gy"},
+              {"estrutura": "PTV", "tg263": "alvo", "metrica": "D2%", "op": "<=", "limite": 107.0, "unidade": "%"},
+              {"estrutura": "NAO_EXISTE", "tg263": "X", "metrica": "Dmean", "op": "<=", "limite": 10.0}]
+    p = _protecoes_3d(s, falhas)
+    assert [(o["estrutura"], o["metrica"]) for o in p] == [("RETO", "V"), ("ALCAS", "V"), ("RETO", "Dmean")]
+    assert p[0]["valor"] == 50.0 and p[0]["volume_pct"] == pytest.approx(45.0)        # 10% abaixo do limite
+    assert p[1]["valor"] == 45.0 and p[1]["volume_pct"] == pytest.approx(36.0)        # 40 de 100 cm³ = 40% → 36%
+    assert p[2]["valor"] == pytest.approx(36.0)

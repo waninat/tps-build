@@ -537,6 +537,8 @@ def _com_tentativas(s, gr: dict, sit: str, tec: str, pc: dict, rot: str, progres
             s.remover_plano(rot_k)
         if nota["penalidade"] <= 0:
             break
+        if tec == "3D" and k >= 1 and not (nota["cobertura_baixa"] or nota["quente"]):
+            break                                       # 3D: o que resta são órgãos, e a proteção já foi tentada
         ant = nota
     nota, rot_m, avisos, resumo = melhor
     resumo["escolhida"] = True
@@ -603,6 +605,11 @@ def _fazer_plano(s, gr: dict, sit: str, tec: str, pc: dict, rotulo: str | None =
                 ajustes["margem_extra_mm"] = 2.0 * tentativa
             if "ponto quente" in corr or tentativa >= 2:
                 ajustes["fif_fino"] = True
+                ajustes["fif_todos"] = True             # subcampos em todos os campos, não só nos do modelo
+            if "órgãos de risco" in corr:
+                prot = _protecoes_3d(s, anterior.get("_falhas") or [])
+                if prot:
+                    ajustes["proteger"] = prot
         fsc = []
         if sit == "mama":
             from tps.planejamento import modelos_plano as MP
@@ -682,6 +689,36 @@ def _fazer_plano(s, gr: dict, sit: str, tec: str, pc: dict, rotulo: str | None =
     s.calcular({chave: {"objetivos": objs, "perfil": pc.get("perfil", "tps")}})
     avisos += list(s.avisos or [])
     return avisos
+
+
+def _protecoes_3d(s, falhas: list) -> list:
+    """Restrições de órgãos que o plano 3D não cumpriu → objetivos da proteção de órgãos (subcampos que bloqueiam o
+    órgão e pesos reotimizados), um pouco abaixo do limite."""
+    out, vistos = [], set()
+    for x in falhas:
+        nome = str(x.get("estrutura", "")).split(" + ")[0]
+        e = s.estruturas.get(nome)
+        m = str(x.get("metrica", ""))
+        lim = x.get("limite")
+        if e is None or x.get("tg263") == "alvo" or x.get("op") != "<=" or lim is None or not e.mascara.any():
+            continue
+        mv = re.match(r"V([\d.]+)Gy", m)
+        if mv:
+            vol = float(lim)
+            if "cm" in m or x.get("unidade") == "cm³":
+                vol = 100.0 * vol / max(float(e.mascara.sum()) * s.grade.voxel_cc, 1e-6)
+            o = {"estrutura": nome, "metrica": "V", "valor": float(mv.group(1)),
+                 "volume_pct": round(0.9 * min(vol, 100.0), 1), "prioridade": 5}
+        elif m.startswith("Dmean") or m.startswith("Dmed"):
+            o = {"estrutura": nome, "metrica": "Dmean", "valor": round(0.9 * float(lim), 2), "prioridade": 5}
+        elif m.startswith("D") and x.get("unidade", "Gy") == "Gy":
+            o = {"estrutura": nome, "metrica": "Dmax", "valor": round(0.95 * float(lim), 2), "prioridade": 5}
+        else:
+            continue
+        if (nome, o["metrica"], o["valor"]) not in vistos:
+            vistos.add((nome, o["metrica"], o["valor"]))
+            out.append(o)
+    return out[:6]
 
 
 def _objetivos_mais_agressivos(objs: list, ant: dict, doses: dict, k: int) -> list:

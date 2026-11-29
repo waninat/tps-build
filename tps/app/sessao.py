@@ -767,7 +767,8 @@ class Sessao:
                        alvo: str | None = None, calcular: bool = True, ajustes: dict | None = None) -> dict:
         """Plano semi-pronto a partir de um modelo por sítio (dados/modelos_plano/*.yaml). SRS-PLN-080.
         ajustes (planejamento automático, tentativas seguintes): margem_extra_mm (abre a abertura em volta do alvo),
-        fif_fino (field-in-field com mais níveis e ajuste fino), isocentro (xyz no lugar do centro do alvo)."""
+        fif_fino (field-in-field com mais níveis e ajuste fino), fif_todos (subcampos em todos os campos), proteger
+        (objetivos de órgãos para a proteção por subcampos), isocentro (xyz no lugar do centro do alvo)."""
         aj = ajustes or {}
         from tps.planejamento import modelos_plano as MP
         from tps.planejamento.conformacao import projetar_bev
@@ -836,7 +837,7 @@ class Sessao:
         if metodo == "cobertura":
             opcoes.update(cobertura_volume_pct=norm.get("volume_pct", 95), cobertura_dose_pct=norm.get("dose_pct", 100))
         if fif:
-            gs = fif.get("gantry", "todos")
+            gs = "todos" if aj.get("fif_todos") else fif.get("gantry", "todos")
             campos = [c.nome for c in self.plano.campos if gs == "todos" or
                       any(abs(((c.gantry - float(x)) + 180) % 360 - 180) < 1 for x in gs)]
             opcoes["field_in_field"] = {"modo": fif.get("modo", "filtro"), "niveis": fif.get("niveis", [97, 94, 91, 88]),
@@ -849,6 +850,10 @@ class Sessao:
             for n in MP.achar_todas(nomes, [o["oar"]])[:1]:
                 prot.append({"estrutura": n, "metrica": o.get("metrica", "Dmean"), "valor": o.get("valor"),
                              "volume_pct": o.get("volume_pct"), "prioridade": o.get("prioridade", 5)})
+        for o in aj.get("proteger") or []:               # plano automático: órgãos que passaram do limite
+            if o.get("estrutura") in self.estruturas and not any(x["estrutura"] == o["estrutura"] and
+                                                                 x["metrica"] == o["metrica"] for x in prot):
+                prot.append(dict(o))
         if prot:
             opcoes["proteger_oars"] = {"oars": prot, "subcampos": True}
         info.update(oars=oars, opcoes=opcoes, avisos=avisos)
@@ -2325,11 +2330,14 @@ class Sessao:
         graus = sum(V.comprimento_arco(c.gantry, c.arco_fim, c.sentido) for c in arcos)
         if vm.get("qualidade") == "alta":               # 2 passadas: 5 min para duas voltas completas
             return 300.0 * min(1.0, max(graus, 120.0) / 720.0)
+        if vm.get("qualidade") == "simples":            # modo simples: 200 s para duas voltas completas
+            return 200.0 * min(1.0, max(graus, 120.0) / 720.0)
         return 240.0 * min(1.0, max(graus, 60.0) / 360.0)
 
-    def _arcos_alta_qualidade(self) -> None:
+    def _arcos_alta_qualidade(self, cruzar: bool = False) -> None:
         """Alta qualidade: duas passadas com o mesmo colimador (cada uma varre metade da largura do campo em janela
-        deslizante). Com um arco só no plano, cria a volta; com mais de um, iguala o colimador ao do primeiro."""
+        deslizante). Com um arco só no plano, cria a volta; com mais de um, iguala o colimador ao do primeiro.
+        cruzar=True (modo simples): a volta é criada com o colimador a 90° do primeiro, e nada mais é mudado."""
         import copy
         p = self.plano
         arcos = [c for c in p.campos if c.e_arco]
@@ -2343,9 +2351,11 @@ class Sessao:
             v.gantry, v.arco_fim = c.arco_fim, c.gantry
             v.sentido = "CC" if c.sentido == "CW" else "CW"
             v.pontos_controle, v.mu = None, None
+            if cruzar:
+                v.colimador = (c.colimador + 90.0) % 360.0
             p.campos.append(v)
             self._registrar(f"Alta qualidade: arco de volta {v.nome} criado ({v.gantry:g}→{v.arco_fim:g} {v.sentido})")
-        else:
+        elif not cruzar:
             for c in arcos[1:]:
                 if abs(c.colimador - arcos[0].colimador) > 0.05:
                     self._registrar(f"Alta qualidade: colimador de {c.nome} igualado ao de {arcos[0].nome} "
@@ -2366,6 +2376,13 @@ class Sessao:
         if vm.get("qualidade") == "alta":
             self._arcos_alta_qualidade()
             vm = {**vm, "iteracoes": max(int(vm.get("iteracoes", 6) or 6), 10)}
+        elif vm.get("qualidade") == "simples":
+            # modo simples: aberturas largas geradas uma a uma (sem janela deslizante), em duas passadas com colimadores
+            # cruzados; pouca UM, jaws parados, limite forte no tecido normal (ponto quente fora do alvo)
+            self._arcos_alta_qualidade(cruzar=True)
+            vm = {**vm, "partida": "colunas", "iteracoes": int(vm.get("iteracoes", 6) or 6),
+                  "largura_min_mm": float(vm.get("largura_min_mm") or 15.0), "jaw_x_segue": False,
+                  "peso_nto": max(float(vm.get("peso_nto", 1.0) or 0.0), 3.0)}
 
         def prog(msg):
             self.progresso = msg
@@ -2383,7 +2400,9 @@ class Sessao:
                                 entrega=str(vm.get("entrega") or "continua"),
                                 fator_tempo=float(vm.get("fator_tempo", 2.0) or 2.0),
                                 tempo_entrega_s=None if vm.get("fator_tempo") else self._tempo_vmat(vm),
-                                partida=str(vm.get("partida") or "auto"))
+                                partida=str(vm.get("partida") or "auto"),
+                                largura_min_mm=float(vm["largura_min_mm"]) if vm.get("largura_min_mm") else None,
+                                jaw_x_segue=bool(vm.get("jaw_x_segue", True)))
         except ValueError as ex:
             raise ErroUsuario(str(ex)) from ex
         finally:
@@ -2394,7 +2413,8 @@ class Sessao:
         self._registrar(f"VMAT: {len(r.arcos)} arco(s), {r.um_total:.0f} UM, entrega estimada "
                         f"{sum(a['tempo_s'] for a in r.arcos.values()):.0f} s, otimização {r.tempo_s:.0f} s")
         return {"arcos": r.arcos, "um_total": r.um_total, "custo": r.custo, "avisos": r.avisos,
-                "tempo_s": r.tempo_s, "restricoes": r.restricoes, "etapas": r.etapas}
+                "tempo_s": r.tempo_s, "restricoes": r.restricoes, "etapas": r.etapas,
+                "metodo": str(vm.get("qualidade") or "padrao")}
 
     def campos_vmat(self, n_arcos: int = 1, inicio: float = 181.0, fim: float = 179.0, sentido: str = "CW",
                     alvo: str | None = None, margem_mm: float = 5.0, colimadores: list | None = None) -> dict:

@@ -220,6 +220,11 @@ def test_alta_qualidade_duas_passadas_com_o_mesmo_colimador(cli):
     assert a2.nome != a1.nome and not a2.pontos_controle
     assert s._tempo_vmat({"qualidade": "alta"}) == pytest.approx(300 * 716 / 720, abs=1)
     assert s._tempo_vmat({"qualidade": "alta", "tempo_entrega_s": 400}) == 400
+    assert s._tempo_vmat({"qualidade": "simples"}) == pytest.approx(200 * 716 / 720, abs=1)
+    s.campos_vmat(n_arcos=1, alvo="PTV_fantoma")               # modo simples: a volta com o colimador cruzado
+    s._arcos_alta_qualidade(cruzar=True)
+    a1, a2 = [x for x in s.plano.campos if x.e_arco]
+    assert abs((a2.colimador - a1.colimador) % 180 - 90) < 1e-6 and a2.sentido != a1.sentido
     s.campos_vmat(n_arcos=2, alvo="PTV_fantoma")               # 2 arcos com colimadores diferentes: iguala
     s._arcos_alta_qualidade()
     a1, a2 = [x for x in s.plano.campos if x.e_arco]

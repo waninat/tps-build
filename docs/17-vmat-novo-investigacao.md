@@ -174,6 +174,34 @@ Método padrão (1 arco), mesma pelve:
 - **Objetivos próprios** (dose média da bexiga ≤ 30 Gy, peso 3; fêmures ≤ 8 Gy, peso 2) puxam esses órgãos para baixo do Monaco, mas passam por cima da heterogeneidade pedida (HI 0,096 com 7,5% pedido).
 - **Agility (fantoma):** o método padrão roda e passa na conferência de entrega (130 s).
 
+### Três métodos e 3D automático (29/11/2026, noite; versão 0.9.13)
+**Método simples** (para casos que seriam 3D): duas passadas com colimadores cruzados, aberturas geradas uma a uma (geração de colunas, sem janela deslizante), largura mínima de 15 mm, jaws parados, limite de tecido normal forte, 200 s para duas voltas. No checklist, o item de QA vira "verificação secundária" (continua como aviso; o QA irradiado fica a critério do serviço).
+
+Pelve de referência (alvo largo e em "U", caso difícil para este método), normalizado em D98 = 50,07 Gy:
+
+| | 3D automático (novo) | VMAT simples | VMAT padrão (10%) |
+|---|---|---|---|
+| Entrega | — | 187 s | 224 s |
+| UM | — | 511 | 1035 |
+| HI | 0,042 | 0,112 | 0,098 |
+| Dmax | 107%, no PTV | 116,5%, a 7 mm do PTV | 113,5%, no PTV |
+| Volume > 107% fora do PTV | 0 | 47 cc | 2 cc |
+| CI Paddick | 0,39 | 0,68 | 0,76 |
+| Reto | 47,6 | 37,1 | 34,1 |
+| Bexiga | 48,5 | 39,1 | 33,0 |
+| Alças V45 | 252 cc | 164 cc | 149 cc |
+| Fêmures | 22,6 / 22,9 | 10,8 / 12,0 | 10,4 / 10,6 |
+| Otimização (2 núcleos) | 6–10 min | 70 min | 80 min |
+
+- O simples ganha do 3D em órgãos e conformidade, mas **perde em homogeneidade e ponto quente** nesta pelve. Em alvos menores e convexos a expectativa é melhor; não foi medido.
+- Tentativas descartadas para o simples: lâminas conformadas ao alvo com refino (`partida="conformado"`: Dmax 127%); janela deslizante em 150 s com setores de 45° (Dmax 117% fora do PTV, 841 UM); colunas em 176 s com largura de 20 mm (Dmax 123% no meio do "U").
+
+**3D automático:**
+- Nas tentativas seguintes, com ponto quente: field-in-field fino em **todos** os campos (antes só nos do modelo, ex.: laterais).
+- Com restrições de órgãos não cumpridas: **proteção de órgãos** (subcampos + pesos) com objetivos tirados das restrições que falharam (`_protecoes_3d`).
+- Para de tentar quando o que resta são só órgãos e a proteção já foi usada.
+- Pelve: HI 0,089 → 0,042; Dmax 109,8% fora do PTV → 106,2% no PTV; volume > 107% fora do PTV 103 cc → 0; bexiga 50,8 → 48,1 Gy; reto 49,1 → 47,3; alças V45 283 → 249 cc; fêmures 18,9/18,2 → 22,4/22,7 (pioram).
+
 ### O que foi testado na entrega contínua
 - **1 arco por colunas** (sem a janela): muito pior (custo 0,052 contra 0,022).
 - **2 arcos em janela, cada um varrendo metade do campo** (mesmo colimador): bom sem limite de UM (HI 0,077, Paddick 0,78), mas a UM foi a 1353 e a entrega a 308 s; preso ao tempo, parte muito mal e não recupera em 6 varreduras.

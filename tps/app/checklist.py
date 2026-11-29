@@ -155,9 +155,16 @@ def checklist(sessao) -> list[dict]:
                          "no fantoma e meça (gama)"))
     if p.tecnica == "VMAT":
         arcos = [c for c in p.campos if c.e_arco]
-        out.append(_item("imrt_qa", "VMAT: QA de paciente antes do 1º tratamento", "aviso",
-                         f"{len(arcos)} arco(s), {sum(float(c.mu or 0) for c in arcos):.0f} UM — gere o plano de "
-                         "verificação no fantoma e meça (gama)"))
+        simples = ((((getattr(s, "resultado", None) or {}).get("info") or {}).get("vmat") or {}).get("metodo")
+                   == "simples")
+        if simples:
+            out.append(_item("imrt_qa", "VMAT simples: verificação secundária antes do 1º tratamento", "aviso",
+                             f"{len(arcos)} arco(s), {sum(float(c.mu or 0) for c in arcos):.0f} UM, aberturas largas — "
+                             "confira com o cálculo independente; QA irradiado conforme a rotina do serviço"))
+        else:
+            out.append(_item("imrt_qa", "VMAT: QA de paciente antes do 1º tratamento", "aviso",
+                             f"{len(arcos)} arco(s), {sum(float(c.mu or 0) for c in arcos):.0f} UM — gere o plano de "
+                             "verificação no fantoma e meça (gama)"))
         from tps.planejamento.vmat import LimitesVMAT
         lim = LimitesVMAT.da_maquina(getattr(s.maquina, "raw", None))
         from tps.planejamento.vmat import verificar_entrega
