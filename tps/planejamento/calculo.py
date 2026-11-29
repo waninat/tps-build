@@ -90,16 +90,22 @@ def dose_por_um_mc(grade: GradeDose, campos: list[Campo], colim: Colimacao, mode
         def prog(m, c=c, k=k):
             if progresso:
                 progresso(f"{c.nome} ({k + 1}/{n}) — {m}")
-        r = dose_mc(g, segmentos_do_campo(c, colim), modelo, cones, posicao, incerteza_pct * np.sqrt(n),
+        r = dose_mc(g, segmentos_do_campo(c, colim, expandir=True), modelo, cones, posicao, incerteza_pct * np.sqrt(n),
                     dose_na_agua, progresso=prog, tempo_max_s=tempo_max_s)
         out[c.nome] = r.dose
         info[c.nome] = {"incerteza_pct": round(r.incerteza_pct, 2), "historias": r.historias, "tempo_s": r.tempo_s}
     return out, info
 
 
+PASSO_MOVIMENTO_MM = 4.0      # lâminas andando: uma sub-abertura a cada tantos mm de percurso no intervalo
+MAX_SUBABERTURAS = 8
+
+
 def intervalos_arco(c: Campo) -> list[dict]:
-    """Arco VMAT: um item por intervalo entre pontos de controle — gantry no meio, abertura média (as lâminas andam
-    linearmente com a UM entre os pontos, como no Elekta) e peso = fração da UM do arco."""
+    """Arco VMAT: um item por intervalo entre pontos de controle — gantry no meio e peso = fração da UM do arco.
+    As lâminas andam linearmente com a UM entre os pontos (como no Elekta): se andam mais que PASSO_MOVIMENTO_MM no
+    intervalo, a fluência é a média das sub-aberturas interpoladas ("componentes": a rampa que a lâmina em movimento
+    deixa), e não a de uma abertura média parada."""
     pc = c.pontos_controle
     out = []
     for k in range(len(pc) - 1):
@@ -108,23 +114,52 @@ def intervalos_arco(c: Campo) -> list[dict]:
         if w <= 1e-9:
             continue
         d = (float(p1["gantry"]) - float(p0["gantry"]) + 180.0) % 360.0 - 180.0
-        med = lambda a, b: None if a is None else [0.5 * (x + y) for x, y in zip(a, b)]  # noqa: E731
-        out.append({"gantry": (float(p0["gantry"]) + d / 2) % 360.0, "peso": w,
-                    "mlc_a": med(p0["mlc_a"], p1["mlc_a"]), "mlc_b": med(p0["mlc_b"], p1["mlc_b"]),
-                    "jaw_x": med(p0.get("jaw_x"), p1.get("jaw_x")), "jaw_y": med(p0["jaw_y"], p1["jaw_y"])})
+
+        def em(t, a, b):
+            return None if a is None else [(1.0 - t) * x + t * y for x, y in zip(a, b)]
+        item = {"gantry": (float(p0["gantry"]) + d / 2) % 360.0, "peso": w,
+                "mlc_a": em(0.5, p0["mlc_a"], p1["mlc_a"]), "mlc_b": em(0.5, p0["mlc_b"], p1["mlc_b"]),
+                "jaw_x": em(0.5, p0.get("jaw_x"), p1.get("jaw_x")), "jaw_y": em(0.5, p0["jaw_y"], p1["jaw_y"])}
+        if p0["mlc_a"] is not None:
+            curso = max(float(np.abs(np.asarray(p1["mlc_a"], float) - np.asarray(p0["mlc_a"], float)).max()),
+                        float(np.abs(np.asarray(p1["mlc_b"], float) - np.asarray(p0["mlc_b"], float)).max()))
+            n = int(min(np.ceil(curso / PASSO_MOVIMENTO_MM), MAX_SUBABERTURAS))
+            if n > 1:
+                item["componentes"] = [{"peso": w / n, "mlc_a": em(t, p0["mlc_a"], p1["mlc_a"]),
+                                        "mlc_b": em(t, p0["mlc_b"], p1["mlc_b"]),
+                                        "jaw_x": em(t, p0.get("jaw_x"), p1.get("jaw_x")),
+                                        "jaw_y": em(t, p0["jaw_y"], p1["jaw_y"])}
+                                       for t in (np.arange(n) + 0.5) / n]
+        out.append(item)
     return out
 
 
-def segmentos_do_campo(c: Campo, colim: Colimacao, sad_mm: float = 1000.0) -> list[Segment]:
+def segmentos_do_campo(c: Campo, colim: Colimacao, sad_mm: float = 1000.0, expandir: bool = False) -> list[Segment]:
     """Segmentos do campo para o motor, com mu = fração da UM do campo (campo simples: um segmento, mu = 1).
-    Arco VMAT: um segmento por intervalo entre pontos de controle, no gantry do meio do intervalo."""
+    Arco VMAT: um segmento por intervalo entre pontos de controle, no gantry do meio do intervalo; com as lâminas em
+    movimento o segmento leva as sub-aberturas (componentes) ou, com expandir=True, vira um segmento por sub-abertura
+    (para motores que não somam componentes)."""
     if c.pontos_controle:
-        return [Segment(gantry=s["gantry"], collimator=c.colimador, couch=c.mesa,
-                        isocenter=np.asarray(c.isocentro_mm, float), mu=s["peso"],
-                        jaw_x=tuple(s["jaw_x"]) if s.get("jaw_x") else None, jaw_y=tuple(s["jaw_y"]),
-                        mlc_a=np.asarray(s["mlc_a"], float), mlc_b=np.asarray(s["mlc_b"], float),
-                        leaf_boundaries=np.asarray(colim.limites_laminas, float), sad=sad_mm)
-                for s in intervalos_arco(c)]
+        lb = np.asarray(colim.limites_laminas, float)
+        iso = np.asarray(c.isocentro_mm, float)
+
+        def seg(s, comps=None):
+            return Segment(gantry=s_g, collimator=c.colimador, couch=c.mesa, isocenter=iso, mu=s["peso"],
+                           jaw_x=tuple(s["jaw_x"]) if s.get("jaw_x") else None, jaw_y=tuple(s["jaw_y"]),
+                           mlc_a=np.asarray(s["mlc_a"], float), mlc_b=np.asarray(s["mlc_b"], float),
+                           leaf_boundaries=lb, sad=sad_mm, componentes=comps)
+        out = []
+        for s in intervalos_arco(c):
+            s_g = s["gantry"]
+            comps = s.get("componentes")
+            if comps and expandir:
+                out += [seg(q) for q in comps]
+            elif comps:
+                out.append(seg(s, [(q["peso"], tuple(q["jaw_x"]) if q.get("jaw_x") else None, tuple(q["jaw_y"]),
+                                    np.asarray(q["mlc_a"], float), np.asarray(q["mlc_b"], float)) for q in comps]))
+            else:
+                out.append(seg(s))
+        return out
     if not c.segmentos:
         return [segmento_do_campo(c, colim, 1.0, sad_mm)]
     out = []
