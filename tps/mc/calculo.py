@@ -210,7 +210,7 @@ def transportar(grid: DoseGrid, segs: list[Segment], p: BeamModelParams, posicao
 # ------------------------------------------------------------------ calibração absoluta
 def _chave_modelo(p: BeamModelParams) -> str:
     d = {k: v for k, v in asdict(p).items() if k not in ("comissionado", "demonstracao")}
-    d["_transporte"] = (CORTE_ELETRON, F_PASSO)                # mudar o transporte refaz a calibração
+    d["_transporte"] = (CORTE_ELETRON, F_PASSO, "interface-v2")   # mudar o transporte refaz a calibração
     return hashlib.sha256(json.dumps(d, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 

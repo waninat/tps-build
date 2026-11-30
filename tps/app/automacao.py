@@ -826,7 +826,7 @@ def _fazer_plano(s, gr: dict, sit: str, tec: str, pc: dict, rotulo: str | None =
             if fsc:
                 avisos += _campos_fsc(s, fsc, out["modelo_aplicado"]["opcoes"], tentativa)
             avisos += list(s.avisos or [])
-            return avisos
+            return avisos + _alvos_ambiguos(s, {a['nome']: a['dose_gy'] for a in gr['alvos']})
         avisos.append(f"Sem modelo 3D para {sit}: feito em IMRT")
         tec = "IMRT"
     s.novo_plano(rotulo, p0["dose_gy"], p0["fracoes"], alvo, "media_alvo")
@@ -858,7 +858,14 @@ def _fazer_plano(s, gr: dict, sit: str, tec: str, pc: dict, rotulo: str | None =
         s.assistente_objetivos("", None, True, "regras", {"objetivos": [], "criar": r["criar"]})
     objs = [o for o in r.get("objetivos") or [] if o.get("estrutura") in s.estruturas]
     doses = {a["nome"]: a["dose_gy"] for a in gr["alvos"]}
-    objs = [o for o in objs if not (o.get("tipo") == "alvo" and o.get("estrutura") in doses)]
+    # os alvos do plano são só os do grupo: objetivos do assistente para outro PTV/CTV/GTV (ex.: um PTV maior, de
+    # outro plano, que contém este) fariam o otimizador tratar dois alvos com os campos abertos para um só
+    re_alvo = re.compile(r"^z?(PTV|CTV|GTV|ITV)", re.IGNORECASE)
+    outros = sorted({o["estrutura"] for o in objs if o.get("estrutura") not in doses
+                     and (o.get("tipo") == "alvo" or re_alvo.match(str(o.get("estrutura"))))})
+    objs = [o for o in objs if o.get("estrutura") not in outros
+            and not (o.get("tipo") == "alvo" and o.get("estrutura") in doses)]
+    avisos += _alvos_ambiguos(s, doses)
     objs = [{"estrutura": n, "tipo": "alvo", "dose_gy": d, "peso": 5.0} for n, d in doses.items()] + objs
     if tentativa and anterior:
         objs = _objetivos_mais_agressivos(objs, anterior, doses, tentativa)
@@ -868,6 +875,22 @@ def _fazer_plano(s, gr: dict, sit: str, tec: str, pc: dict, rotulo: str | None =
     s.calcular({chave: {"objetivos": objs, "perfil": pc.get("perfil", "tps")}})
     avisos += list(s.avisos or [])
     return avisos
+
+
+def _alvos_ambiguos(s, doses: dict) -> list[str]:
+    """Outro PTV que contém (ou quase) um alvo do plano e é bem maior: o volume prescrito pode estar errado."""
+    out = []
+    vox = s.grade.voxel_cc
+    for n, e in s.estruturas.items():
+        if n in doses or not re.match(r"^z?PTV", n, re.IGNORECASE) or e.mascara is None or not e.mascara.any():
+            continue
+        for a in doses:
+            ma = s.estruturas[a].mascara
+            va, vn = float(ma.sum()) * vox, float(e.mascara.sum()) * vox
+            if va > 0 and float((ma & e.mascara).sum()) * vox >= 0.8 * va and vn >= 1.5 * va:
+                out.append(f"ATENÇÃO: o plano trata só {a} ({va:.0f} cm³), que está dentro de {n} ({vn:.0f} cm³). "
+                           f"{n} não foi tratado como alvo: confira se o volume prescrito é este.")
+    return out
 
 
 def _protecoes_3d(s, falhas: list) -> list:

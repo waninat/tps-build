@@ -231,7 +231,16 @@ def _historia(edep, x, y, z, u, v, w, e, eta, fpar, fcol, frad, x0cm, mu_max_eta
             jx, jy, jz = _voxel(x, y, z, ox, oy, oz, dx, dy, dz, nx, ny, nz)
             if jx < 0:
                 break
-            edep[jz, jy, jx] += de
+            # a perda foi calculada com o meio do voxel de partida: se a dobradiça caiu num voxel de densidade bem
+            # diferente (tecido → gás/pulmão ou o contrário), a energia fica no voxel de partida. Creditá-la ao outro
+            # dava dose 1,4 a 2,7× maior nos voxels de gás/pulmão encostados no tecido (energia de tecido em massa de gás)
+            ej = eta[jz, jy, jx]
+            if ej < 1e-4:
+                ej = 1e-4
+            if ej > 1.25 * et or et > 1.25 * ej:
+                edep[iz, iy, ix] += de
+            else:
+                edep[jz, jy, jx] += de
             x += u * (s - h)
             y += v * (s - h)
             z += w * (s - h)
