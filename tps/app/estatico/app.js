@@ -930,6 +930,25 @@ async function calcular() {
   if (modo === "filtro") fif = { modo: "filtro", niveis: lerNiveis($("#o-fil-niveis").value), peso_pct: +$("#o-fil-peso").value,
     campos: Array.from($("#o-fil-campos").selectedOptions).map(o => o.value) };
   const tec = $("#o-tecnica").value;
+  const pl = E.resumo && E.resumo.plano;
+  if (tec === "VMAT" && pl && pl.campos.length && pl.campos.every(c => c.arco_fim != null && c.n_pontos)) {
+    // o plano já tem os arcos otimizados (ex.: plano aberto sem a dose): calcular a dose sem refazer a otimização
+    let so = null;
+    const pr = modal("Arcos já otimizados", `<p>Este plano já tem os arcos otimizados (${pl.campos.map(c => esc(c.nome) + ": " + c.n_pontos + " pontos de controle").join(", ")}).</p>
+      <div class="botoes"><button id="vm-so-dose" class="primario">Só calcular a dose</button><button id="vm-reotim">Otimizar de novo</button></div>
+      <p class="pequeno-txt">"Só calcular a dose" mantém os arcos e as UM relativas; "Otimizar de novo" refaz os arcos com os objetivos e as opções da tela.</p>`, { ok: "Cancelar", cancelar: false });
+    $("#vm-so-dose").onclick = () => { so = true; $("#modal-ok").click(); };
+    $("#vm-reotim").onclick = () => { so = false; $("#modal-ok").click(); };
+    await pr;
+    if (so === null) return;
+    if (so) {
+      const t = acompanharProgresso();
+      let r;
+      try { r = await api("POST", `/api/${E.sid}/calcular`, { ...normalizacaoDoForm(), ...algoritmoDoForm() }, "Calculando a dose dos arcos…"); } finally { clearInterval(t); }
+      atualizar(r); avisoMC(r);
+      return;
+    }
+  }
   if (tec === "IMRT" || tec === "VMAT") {
     const objetivos = (E.objetivos || []).map(o => ({ estrutura: o.estrutura, tipo: o.tipo, dose_gy: +String(o.dose_gy).replace(",", "."),
       volume_pct: o.volume_pct === "" || o.volume_pct == null ? null : +String(o.volume_pct).replace(",", "."), peso: +o.peso || 1,
