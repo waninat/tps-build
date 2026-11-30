@@ -90,7 +90,7 @@ def dose_por_um_mc(grade: GradeDose, campos: list[Campo], colim: Colimacao, mode
         def prog(m, c=c, k=k):
             if progresso:
                 progresso(f"{c.nome} ({k + 1}/{n}) — {m}")
-        r = dose_mc(g, segmentos_do_campo(c, colim, expandir=True), modelo, cones, posicao, incerteza_pct * np.sqrt(n),
+        r = dose_mc(g, segmentos_do_campo(c, colim), modelo, cones, posicao, incerteza_pct * np.sqrt(n),
                     dose_na_agua, progresso=prog, tempo_max_s=tempo_max_s)
         out[c.nome] = r.dose
         info[c.nome] = {"incerteza_pct": round(r.incerteza_pct, 2), "historias": r.historias, "tempo_s": r.tempo_s}

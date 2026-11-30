@@ -54,12 +54,23 @@ def _espectro(p: BeamModelParams):
     return cdf / cdf[-1], bordas[:-1].copy(), bordas[1:].copy()
 
 
+def _abertura(fg: FluenceGrid, s: Segment, p: BeamModelParams):
+    """Abertura do segmento no mapa de fluência; com as lâminas em movimento (componentes do segmento de um arco),
+    a média das sub-aberturas ponderada pela UM — como no collapsed cone."""
+    comps = getattr(s, "componentes", None)
+    if not comps:
+        return aperture(fg, s.jaw_x, s.jaw_y, s.mlc_a, s.mlc_b, s.leaf_boundaries, p)
+    from tps.engine.beam_model import aperture_rapida
+    tot = sum(float(c[0]) for c in comps)
+    return sum(float(c[0]) * aperture_rapida(fg, c[1], c[2], c[3], c[4], s.leaf_boundaries, p) for c in comps) / max(tot, 1e-12)
+
+
 def _fonte(segs: list[Segment], p: BeamModelParams, posicao: str, fg: FluenceGrid, limiar: float = 2e-4):
     """Células do mapa de fluência de cada segmento (cm), pesos (UM × ∫ψ) e geometria."""
     cdfs, us, vs, ofs, ns, pesos, geo = [], [], [], [], [], [], []
     o = 0
     for s in segs:
-        ap = aperture(fg, s.jaw_x, s.jaw_y, s.mlc_a, s.mlc_b, s.leaf_boundaries, p)
+        ap = _abertura(fg, s, p)
         psi = energy_fluence(ap, fg, p)
         m = psi > limiar * float(psi.max())
         iv, iu = np.nonzero(m)
@@ -100,7 +111,7 @@ def _contaminacao(grid: DoseGrid, segs: list[Segment], p: BeamModelParams, posic
         chave = round(s.gantry / 10.0)
         if chave not in profundidade:
             profundidade[chave] = ccc.radiological_depth(eta, origin, spacing, fr.source / 10.0)
-        ap = aperture(fg, s.jaw_x, s.jaw_y, s.mlc_a, s.mlc_b, s.leaf_boundaries, p)
+        ap = _abertura(fg, s, p)
         psi = np.ascontiguousarray(energy_fluence(ap, fg, p) * s.mu)
         if sig_e > 0:
             from scipy.ndimage import gaussian_filter

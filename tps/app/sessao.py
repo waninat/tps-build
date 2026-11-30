@@ -69,6 +69,21 @@ def mover_para_lixeira(arq: Path) -> Path | None:
     return destino
 
 
+def _limpo(o):
+    """Estrutura só com tipos do JSON (números do numpy viram números do Python)."""
+    if isinstance(o, dict):
+        return {str(k): _limpo(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple, set)):
+        return [_limpo(v) for v in o]
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    if isinstance(o, np.generic):
+        return o.item()
+    if isinstance(o, float) and not np.isfinite(o):
+        return None
+    return o
+
+
 class ErroUsuario(ValueError):
     """Erro que a tela mostra ao usuário como está."""
 
@@ -137,6 +152,9 @@ class Sessao:
             from tps.diagnostico import registrar
             registrar(f"[{self.nome or self.id}] {msg}")
         self._progresso = msg
+        ev = self.__dict__.get("_cancelar")                # tarefa em segundo plano cancelada pelo usuário
+        if msg and ev is not None and ev.is_set():
+            raise ErroUsuario("Cancelado pelo usuário")
 
     def __init__(self):
         self.id = uuid.uuid4().hex[:12]
@@ -3078,7 +3096,10 @@ class Sessao:
         self._exigir_plano()
         d = paths.home() / "planos"
         d.mkdir(parents=True, exist_ok=True)
-        dados = {"plano": dataclasses.asdict(self.plano), "isocentro": self.isocentro, "tipo": self.tipo,
+        iso = self.isocentro or next((c.isocentro_mm for c in self.plano.campos if c.isocentro_mm), None)
+        com_dose = bool(self.dose_atualizada and self.dose_fx is not None)
+        dados = {"plano": dataclasses.asdict(self.plano), "isocentro": iso, "tipo": self.tipo,
+                 "resultado": _limpo(self.resultado) if com_dose else None,
                  "pasta_ct": str(self.pasta_ct) if self.pasta_ct else None, "maquina": self.maquina.id,
                  "energia": self.maquina.energia, "paciente": self.paciente,
                  "fantoma": dataclasses.asdict(self.fantoma) if self.tipo == "fantoma" else None,
@@ -3093,8 +3114,32 @@ class Sessao:
                               for n in self.editadas if n in self.estruturas}}
         f = d / f"{self.paciente['id'] or 'sem_id'}_{self.plano.rotulo}.json"
         f.write_text(json.dumps(dados, indent=1, default=str), encoding="utf-8")
+        fd = f.with_suffix(".dose.npz")                  # a dose vai junto: o plano abre já com as isodoses
+        try:
+            if com_dose:
+                np.savez_compressed(fd, dose_fx=self.dose_fx.astype(np.float32),
+                                    **{f"um__{k}": np.asarray(v, np.float32) for k, v in self.doses_um.items()})
+            elif fd.exists():
+                fd.unlink()
+        except OSError as e:
+            self._registrar(f"A dose não pôde ser salva com o plano: {e}")
         self._registrar(f"Plano salvo em {f}")
         return f
+
+    def _dose_salva(self, arquivo, dados: dict, plano) -> tuple | None:
+        """Dose guardada com o plano (mesma grade e mesmos campos) → (doses por UM, dose por fração, resultado)."""
+        fd = Path(arquivo).with_suffix(".dose.npz")
+        if not fd.exists() or not dados.get("resultado"):
+            return None
+        try:
+            with np.load(fd) as z:
+                dose = np.asarray(z["dose_fx"], np.float32)
+                um = {k[4:]: np.asarray(z[k], np.float32) for k in z.files if k.startswith("um__")}
+        except Exception:  # noqa: BLE001
+            return None
+        if dose.shape != self.grade.eta.shape or any(c.nome not in um for c in plano.campos):
+            return None
+        return um, dose, dados["resultado"]
 
     def abrir(self, arquivo: str | Path):
         dados = json.loads(Path(arquivo).read_text(encoding="utf-8"))
@@ -3114,7 +3159,8 @@ class Sessao:
                           for k, v in c.items()}) for c in pd_.get("campos_setup") or []]
         pd_ = {**pd_, "prescricao": rx, "campos": campos, "campos_setup": setup}
         self.plano = Plano(**pd_)
-        self.isocentro = tuple(dados["isocentro"])
+        iso = dados.get("isocentro") or next((c.isocentro_mm for c in campos if c.isocentro_mm), None)
+        self.isocentro = tuple(iso) if iso else None
         self.eta_original = self.grade.eta.copy()
         for nome, emp in (dados.get("bolus_mascaras") or {}).items():
             self.estruturas[nome] = Estrutura(nome, "BOLUS", (255, 170, 60), _desempacotar(emp, self.grade.eta.shape))
@@ -3133,7 +3179,12 @@ class Sessao:
         self._aplicar_eta()
         for c in self.plano.campos:
             c.__dict__["_spec"] = (dados.get("specs") or {}).get(c.nome)
-        self._registrar(f"Plano aberto de {arquivo} (estado {self.plano.estado}; dose a recalcular)")
+        salva = self._dose_salva(arquivo, dados, self.plano)
+        if salva:
+            self.doses_um, self.dose_fx, self.resultado = salva
+            self.dose_atualizada = True
+        self._registrar(f"Plano aberto de {arquivo} (estado {self.plano.estado}; "
+                        f"{'com a dose salva' if salva else 'dose a recalcular'})")
         if dados["tipo"] == "ct":                      # outros planos salvos do mesmo CT entram na sessão
             for f in sorted((paths.home() / "planos").glob("*.json")):
                 if Path(f).resolve() == Path(arquivo).resolve():
@@ -3147,12 +3198,12 @@ class Sessao:
                 if d2["plano"]["rotulo"] in self.outros_planos or d2["plano"]["rotulo"] == self.plano.rotulo:
                     continue
                 try:
-                    self._anexar_plano_salvo(d2)
+                    self._anexar_plano_salvo(d2, f)
                 except Exception as e:  # noqa: BLE001
                     self._registrar(f"Plano salvo {f.name} não pôde ser aberto junto: {e}")
 
-    def _anexar_plano_salvo(self, dados: dict):
-        """Plano salvo de outro arquivo (mesmo CT) entra na lista da sessão, sem dose."""
+    def _anexar_plano_salvo(self, dados: dict, arquivo=None):
+        """Plano salvo de outro arquivo (mesmo CT) entra na lista da sessão, com a dose salva se houver."""
         pd_ = dados["plano"]
         rx = Prescricao(**{k: (tuple(v) if k == "ponto_mm" and v else v) for k, v in pd_["prescricao"].items()})
         campos = [Campo(**{k: (tuple(v) if k in ("isocentro_mm", "jaw_x", "jaw_y") and v else v)
@@ -3167,9 +3218,12 @@ class Sessao:
             maq = Maquina.carregar(dados["maquina"], dados.get("energia", "6MV"))
         bolus = {nome: Estrutura(nome, "BOLUS", (255, 170, 60), _desempacotar(emp, self.grade.eta.shape))
                  for nome, emp in (dados.get("bolus_mascaras") or {}).items()}
-        self.outros_planos[plano.rotulo] = {"plano": plano, "doses_um": {}, "dose_fx": None, "resultado": {},
-                                            "dose_atualizada": False, "eta_original": None, "avisos": [],
-                                            "isocentro": tuple(dados["isocentro"]), "dose_ref": None,
+        iso = dados.get("isocentro") or next((c.isocentro_mm for c in campos if c.isocentro_mm), None)
+        salva = self._dose_salva(arquivo, dados, plano) if arquivo else None
+        um, dose, res = salva if salva else ({}, None, {})
+        self.outros_planos[plano.rotulo] = {"plano": plano, "doses_um": um, "dose_fx": dose, "resultado": res,
+                                            "dose_atualizada": bool(salva), "eta_original": None, "avisos": [],
+                                            "isocentro": tuple(iso) if iso else None, "dose_ref": None,
                                             "maquina": maq, "bolus": bolus}
 
     # ================================================================== dados para a tela

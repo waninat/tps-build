@@ -286,24 +286,75 @@ def planos(u: dict = Depends(usuario)):
     return banco().planos()
 
 
+def _registrar_tc(pasta, confirmado: bool, mover: bool = False):
+    """Paciente da pasta já está no sistema? Sem confirmação devolve o aviso (para a tela perguntar); com ela, ou
+    se é novo, a TC vira um caso (aparece na lista de pacientes) e devolve a pasta do caso."""
+    from tps.app import automacao
+    if automacao.caso_da_pasta(pasta):
+        return None, Path(pasta)
+    try:
+        info = automacao.identificar_pasta(pasta)
+    except OSError as e:
+        raise ErroUsuario(f"Pasta não encontrada: {pasta}") from e
+    if (info["mesma_serie"] or info["casos"]) and not confirmado:
+        return {"ja_existe": True, **info, "pasta": str(pasta)}, None
+    try:
+        cid = automacao.adotar_pasta(pasta, mover=mover)
+    except ValueError:
+        return None, Path(pasta)                          # sem TC legível: o carregamento explica o erro
+    return None, Path(automacao.caso(cid)["pasta"])
+
+
 @app.post("/api/caso/ct")
 def caso_ct(d: dict = Body(...), u: dict = Depends(usuario)):
+    pasta = d["pasta"]
+    if d.get("registrar"):
+        aviso, pasta = _registrar_tc(d["pasta"], bool(d.get("confirmado")), mover=bool(d.get("mover")))
+        if aviso:
+            return aviso
     s = Sessao()
     with TRAVA:
-        s.carregar_ct(d["pasta"], d.get("curva", "siemens_spirit_oncomed"), float(d.get("voxel_mm", 3.0)),
-                      sem_rtstruct=True)
+        s.carregar_ct(pasta, d.get("curva", "siemens_spirit_oncomed"), float(d.get("voxel_mm", 3.0)),
+                      sem_rtstruct=not d.get("exigir_rtstruct"))
     SESSOES[s.id] = s
-    auditar(u, "caso_aberto", s, pasta=d["pasta"])
+    auditar(u, "caso_aberto", s, pasta=str(pasta))
     return s.resumo()
 
 
+@app.get("/api/pacientes")
+def pacientes_lista(u: dict = Depends(usuario)):
+    """Todos os pacientes do sistema, com as TCs e os planos de cada um."""
+    from tps.app import automacao
+    return automacao.pacientes(banco().planos())
+
+
+@app.get("/api/tarefas")
+def tarefas_lista(u: dict = Depends(usuario)):
+    """O que roda em segundo plano (contorno e plano automáticos) e o que está na fila."""
+    from tps.app import automacao
+    return automacao.tarefas()
+
+
+@app.post("/api/tarefas/cancelar")
+def tarefas_cancelar(d: dict = Body(default={}), u: dict = Depends(usuario)):
+    from tps.app import automacao
+    r = automacao.cancelar(d.get("caso"), d.get("tipo"), bool(d.get("atual")))
+    auditar(u, "tarefa_cancelada", None, caso=d.get("caso"), tipo=d.get("tipo"), atual=bool(d.get("atual")))
+    return r
+
+
 @app.post("/api/caso/upload")
-async def caso_upload(arquivos: list[UploadFile] = File(...), u: dict = Depends(usuario)):
+async def caso_upload(arquivos: list[UploadFile] = File(...), registrar: int = 0, u: dict = Depends(usuario)):
     pasta = Path(tempfile.mkdtemp(prefix="tps_caso_", dir=paths.home()))
     for f in arquivos:
         destino = pasta / Path(f.filename or "x").name
         with open(destino, "wb") as out:
             shutil.copyfileobj(f.file, out)
+    if registrar:
+        aviso, nova = _registrar_tc(pasta, False, mover=True)
+        if aviso:
+            return {**aviso, "enviada": True}         # a tela pergunta e confirma por /api/caso/ct (mover)
+        pasta = nova
     s = Sessao()
     with TRAVA:
         s.carregar_ct(pasta)
@@ -388,10 +439,14 @@ def caso_abrir_recebido(cid: str, d: dict = Body(default={}), u: dict = Depends(
 
 
 @app.post("/api/casos/{cid}/{etapa}")
-def caso_etapa(cid: str, etapa: str, u: dict = Depends(usuario)):
+def caso_etapa(cid: str, etapa: str, d: dict = Body(default={}), u: dict = Depends(usuario)):
     from tps.app import automacao
+    opc = {}
+    if etapa == "planejar" and d.get("tecnicas"):
+        opc = {"tecnicas": [str(t).upper() for t in d["tecnicas"] if str(t).upper() in ("3D", "VMAT", "IMRT")],
+               "forcar": bool(d.get("forcar"))}
     try:
-        automacao.enfileirar(etapa, cid)
+        automacao.enfileirar(etapa, cid, opc or None)
     except ValueError as e:
         raise ErroUsuario(str(e)) from e
     auditar(u, "caso_etapa", None, caso=cid, etapa=etapa)
@@ -449,6 +504,33 @@ def modelos_plano(u: dict = Depends(usuario)):
 @app.get("/api/{sid}")
 def resumo(sid: str, u: dict = Depends(usuario)):
     return _s(sid).resumo()
+
+
+@app.delete("/api/{sid}")
+def fechar_sessao(sid: str, u: dict = Depends(usuario)):
+    """Fecha o paciente: a sessão sai da memória (o que foi salvo continua salvo)."""
+    s = SESSOES.pop(sid, None)
+    if s is not None:
+        auditar(u, "caso_fechado", s)
+    return {"fechado": s is not None}
+
+
+@app.post("/api/{sid}/plano_automatico")
+def plano_automatico(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
+    """Plano automático de uma técnica (3D ou VMAT) na sessão aberta, sem o gatilho da aprovação das estruturas."""
+    from tps.app import automacao
+    s = _s(sid)
+    with TRAVA:
+        try:
+            r = automacao.planejar_na_sessao(s, str(d.get("tecnica", "3D")), str(d.get("alvo", "")),
+                                             float(d.get("dose_total") or 0), int(d.get("fracoes") or 0),
+                                             d.get("sitio") or None)
+        except ValueError as e:
+            raise ErroUsuario(str(e)) from e
+        finally:
+            s.progresso = None
+    auditar(u, "plano_automatico_na_sessao", s, tecnica=d.get("tecnica"), alvo=d.get("alvo"), plano=r["rotulo"])
+    return {**r, "resumo": s.resumo()}
 
 
 @app.post("/api/{sid}/maquina")

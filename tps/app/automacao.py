@@ -84,6 +84,8 @@ _estado = {"rodando": False, "fila": 0, "atual": None, "ultimo_erro": None, "log
 _fila: "queue.Queue[tuple]" = queue.Queue()
 _threads: list[threading.Thread] = []
 _parar = threading.Event()
+_cancelar = threading.Event()                              # cancela a tarefa em andamento (ver Sessao.progresso)
+_tarefa: dict = {"sessao": None, "inicio": None, "tipo": None, "caso": None}
 _geracao = [0]
 _receptor = None
 _vistos: dict = {}          # caminho → (mtime, tamanho) já lido
@@ -158,6 +160,41 @@ def estado() -> dict:
         return {**{k: v for k, v in _estado.items() if k != "log"}, "fila": _fila.qsize(),
                 "log": list(_estado["log"][-40:]), "config": config(),
                 "receptor": bool(_receptor is not None)}
+
+
+def tarefas() -> dict:
+    """O que a automação está fazendo em segundo plano e o que espera na fila (para a janela de tarefas)."""
+    def nome(cid):
+        d = _ler_caso(cid)
+        return {"caso": cid, "paciente": d.get("paciente", ""), "paciente_id": d.get("paciente_id", "")}
+    with _trava:
+        s = _tarefa.get("sessao")
+        atual = None
+        if _tarefa.get("tipo"):
+            atual = {"tipo": _tarefa["tipo"], **nome(_tarefa["caso"]), "inicio": _tarefa.get("inicio"),
+                     "progresso": getattr(s, "progresso", None) if s is not None else None,
+                     "detalhe": _tarefa.get("detalhe"), "cancelando": _cancelar.is_set()}
+        fila = [{"tipo": t[0], **nome(t[1]), "opcoes": (t[2] if len(t) > 2 else None)} for t in list(_fila.queue)]
+        return {"atual": atual, "fila": fila, "ultimo_erro": _estado.get("ultimo_erro"),
+                "log": list(_estado["log"][-25:])}
+
+
+def cancelar(caso_id: str | None = None, tipo: str | None = None, atual: bool = False) -> dict:
+    """Cancela a tarefa em andamento (atual=True) ou tira da fila as tarefas do caso (e do tipo, se dado)."""
+    n = 0
+    with _trava:
+        if atual and _tarefa.get("tipo"):
+            _cancelar.set()
+            _log(f"Cancelamento pedido: {_tarefa['tipo']} {_tarefa['caso']}")
+            n += 1
+        if caso_id:
+            with _fila.mutex:
+                antes = len(_fila.queue)
+                fica = [t for t in _fila.queue if not (t[1] == caso_id and (tipo is None or t[0] == tipo))]
+                _fila.queue.clear()
+                _fila.queue.extend(fica)
+                n += antes - len(fica)
+    return {"cancelados": n, **tarefas()}
 
 
 # ------------------------------------------------------------------------------------------------ nomes e sítio
@@ -356,8 +393,145 @@ def receber_rtstruct(arquivo: Path, ds) -> str | None:
 def _sessao(cid: str):
     from tps.app.sessao import Sessao
     s = Sessao()
+    s.__dict__["_cancelar"] = _cancelar
+    with _trava:
+        _tarefa["sessao"] = s
     s.carregar_ct(_pasta_casos() / cid, sem_rtstruct=True)
     return s
+
+
+# ------------------------------------------------------------------------------------------------ pacientes
+def identificar_pasta(pasta) -> dict:
+    """Quem é o paciente da pasta de TC e o que já existe dele no sistema (mesma série e outros casos)."""
+    pasta = Path(pasta)
+    ds = None
+    for f in sorted(p for p in pasta.iterdir() if p.is_file()):
+        try:
+            d = pydicom.dcmread(str(f), stop_before_pixels=True, force=True)
+        except Exception:  # noqa: BLE001
+            continue
+        if getattr(d, "Modality", "") == "CT":
+            ds = d
+            break
+    if ds is None:
+        return {"paciente_id": "", "paciente": "", "serie": "", "mesma_serie": None, "casos": []}
+    pid = str(getattr(ds, "PatientID", "") or "")
+    serie = str(getattr(ds, "SeriesInstanceUID", "") or "")
+    cid = _indice().get("series", {}).get(serie)
+    if cid and not (_pasta_casos() / cid / "caso.yaml").exists():
+        cid = None
+    do_paciente = [c for c in casos() if pid and c.get("paciente_id") == pid]
+    return {"paciente_id": pid, "paciente": str(getattr(ds, "PatientName", "") or ""), "serie": serie,
+            "mesma_serie": cid, "casos": [{"id": c["id"], "estado": c.get("estado"), "cortes": c.get("cortes"),
+                                           "exame": c.get("exame"), "atualizado": c.get("atualizado"),
+                                           "planos": [p.get("rotulo") for p in c.get("planos") or []]}
+                                          for c in do_paciente]}
+
+
+def adotar_pasta(pasta, mover: bool = False) -> str:
+    """A TC aberta à mão vira um caso do sistema (os arquivos da pasta são copiados para a pasta de casos): o
+    paciente passa a aparecer na lista de pacientes. Uma série que já é um caso entra como outra TC do paciente."""
+    pasta = Path(pasta)
+    cid = caso_da_pasta(pasta)
+    if cid:
+        return cid
+    arqs = [f for f in sorted(pasta.iterdir()) if f.is_file()]
+    ds, n_ct = None, 0
+    for f in arqs:
+        try:
+            d = pydicom.dcmread(str(f), stop_before_pixels=True, force=True)
+        except Exception:  # noqa: BLE001
+            continue
+        if getattr(d, "Modality", "") == "CT":
+            n_ct += 1
+            ds = ds or d
+    if ds is None:
+        raise ValueError("A pasta não tem uma série de TC")
+    with _trava:
+        idx = _indice()
+        cid = _id_caso(ds)
+        destino = _pasta_casos() / cid
+        destino.mkdir(parents=True)
+        for f in arqs:
+            (shutil.move if mover else shutil.copy2)(str(f), str(destino / f.name))
+        serie = str(ds.SeriesInstanceUID)
+        idx.setdefault("series", {}).setdefault(serie, cid)          # a 1ª TC da série continua sendo a da série
+        idx.setdefault("referenciais", {}).setdefault(str(getattr(ds, "FrameOfReferenceUID", "")), cid)
+        idx.setdefault("estudos", {}).setdefault(str(getattr(ds, "StudyInstanceUID", "")), cid)
+        _gravar_indice(idx)
+    _gravar_caso(cid, paciente_id=str(getattr(ds, "PatientID", "")), paciente=str(getattr(ds, "PatientName", "")),
+                 exame=str(getattr(ds, "StudyDescription", "") or ""), cortes=n_ct, estado="aberto à mão",
+                 data_tc=str(getattr(ds, "StudyDate", "") or ""), evento=f"TC aberta à mão ({n_ct} cortes)")
+    _log(f"TC aberta à mão: caso {cid} ({n_ct} cortes)")
+    return cid
+
+
+def pacientes(planos_salvos: list[dict] | None = None) -> list[dict]:
+    """Todos os pacientes do sistema: as TCs (casos) de cada um, com os planos automáticos, e os planos salvos."""
+    por: dict[str, dict] = {}
+
+    def do(pid, nome):
+        chave = pid or f"sem_id:{nome}"
+        p = por.setdefault(chave, {"id": pid, "nome": nome, "tcs": [], "planos_salvos": [], "atualizado": ""})
+        if nome and not p["nome"]:
+            p["nome"] = nome
+        return p
+    for c in casos():
+        p = do(str(c.get("paciente_id") or ""), str(c.get("paciente") or ""))
+        p["tcs"].append({"caso": c["id"], "estado": c.get("estado"), "exame": c.get("exame"), "cortes": c.get("cortes"),
+                         "sitio": c.get("sitio"), "data_tc": c.get("data_tc"), "atualizado": c.get("atualizado"),
+                         "estruturas_aprovadas": bool(c.get("estruturas_aprovadas")), "ptvs": c.get("ptvs") or [],
+                         "planos": [{k: x.get(k) for k in ("rotulo", "tecnica", "estado", "hi", "v95", "arquivo")}
+                                    for x in c.get("planos") or []]})
+        p["atualizado"] = max(p["atualizado"], str(c.get("atualizado") or ""))
+    autos = {str(Path(x["arquivo"]).resolve()) for p in por.values() for t in p["tcs"] for x in t["planos"]
+             if x.get("arquivo")}
+    for r in planos_salvos or []:
+        arq = str(r.get("arquivo") or "")
+        if not arq or not Path(arq).exists() or str(Path(arq).resolve()) in autos:
+            continue
+        p = do(str(r.get("paciente_id") or ""), str(r.get("paciente_nome") or ""))
+        p["planos_salvos"].append({"rotulo": r.get("rotulo"), "estado": r.get("estado"), "arquivo": arq,
+                                   "atualizado": str(r.get("atualizado") or "")})
+        p["atualizado"] = max(p["atualizado"], str(r.get("atualizado") or ""))
+    return sorted(por.values(), key=lambda p: p["atualizado"], reverse=True)
+
+
+def sitio_para_plano(sit: str | None, sexo: str | None, dose_gy: float) -> str:
+    """Sítio identificado → sítio dos modelos e das regras de plano."""
+    sit = sit or "pelve"
+    if sit == "pelve":
+        sit = "pelve_ginecologica" if sexo == "F" else ("prostata" if dose_gy >= 60 else "reto")
+    if sit in ("torax", "abdome"):
+        sit = "pulmao" if sit == "torax" else "reto"
+    return sit
+
+
+def planejar_na_sessao(s, tecnica: str, alvo: str, dose_gy: float, fracoes: int, sitio: str | None = None) -> dict:
+    """Plano automático de uma técnica (3D ou VMAT) na sessão aberta, sem o gatilho da aprovação: as mesmas
+    tentativas do plano automático dos casos. O plano fica na sessão, com a dose, para o físico avaliar."""
+    tecnica = "VMAT" if str(tecnica).upper().startswith("V") else "3D"
+    if alvo not in s.estruturas:
+        raise ValueError(f"Alvo {alvo} não existe")
+    pc = config()["plano"]
+    if s.maquina is None:
+        s.definir_maquina(pc["maquina"], pc.get("energia", "6MV"))
+    pr = prescricao_do_nome(alvo) or {}
+    gr = {"principal": {"nome": alvo, "dose_gy": float(dose_gy), "fracoes": int(fracoes)},
+          "alvos": [{"nome": alvo, "dose_gy": float(dose_gy), "fracoes": int(fracoes),
+                     "sitio_txt": pr.get("sitio_txt", "")}], "rotulo": alvo}
+    info = identificar_sitio(s)
+    sit = sitio or sitio_para_plano(sitio_do_texto(pr.get("sitio_txt", "")) or sitio_do_texto(alvo) or info.get("sitio"),
+                                    info.get("sexo"), float(dose_gy))
+    usados = set(s.outros_planos) | ({s.plano.rotulo} if s.plano is not None else set())
+    rot = _rotulo(alvo, tecnica, 2)
+    k = 2
+    while rot in usados:
+        rot = f"{_rotulo(alvo, tecnica, 2)[:14]}_{k}"
+        k += 1
+    avisos, hist = _com_tentativas(s, gr, sit, tecnica, pc, rot, None)
+    return {"rotulo": s.plano.rotulo, "sitio": sit, "tentativas": hist, "avisos": avisos[:20],
+            "escolhida": next((h["tentativa"] for h in hist if h.get("escolhida")), None)}
 
 
 def contornar(cid: str, progresso=None) -> dict:
@@ -420,7 +594,7 @@ def _rotulo(base: str, tec: str, n_var: int) -> str:
     return f"{base[:13]}_{'3D' if tec == '3D' else tec[:2]}"
 
 
-def planejar(cid: str, forcar: bool = False, progresso=None) -> dict:
+def planejar(cid: str, forcar: bool = False, progresso=None, tecnicas: list | None = None) -> dict:
     """Para cada grupo de PTVs: um plano por técnica (3D e VMAT, por padrão), cada um com até 3 tentativas — a 1ª
     simples, as seguintes corrigindo cobertura, ponto quente e restrições que falharam; fica a melhor. O físico
     escolhe entre as técnicas. Devolve o caso atualizado."""
@@ -437,14 +611,12 @@ def planejar(cid: str, forcar: bool = False, progresso=None) -> dict:
     info_caso = _ler_caso(cid)
     for gr in grupos:
         p0 = gr["principal"]
-        sit = next((x for x in (sitio_do_texto(a["sitio_txt"]) for a in gr["alvos"]) if x), None) \
-            or info_caso.get("sitio") or "pelve"
-        if sit == "pelve":
-            sit = "pelve_ginecologica" if info_caso.get("sexo") == "F" else ("prostata" if p0["dose_gy"] >= 60 else "reto")
-        if sit in ("torax", "abdome"):
-            sit = "pulmao" if sit == "torax" else "reto"
-        variantes = _variantes(pc, sit)
+        sit = sitio_para_plano(next((x for x in (sitio_do_texto(a["sitio_txt"]) for a in gr["alvos"]) if x), None)
+                               or info_caso.get("sitio"), info_caso.get("sexo"), p0["dose_gy"])
+        variantes = [t for t in _variantes(pc, sit) if not tecnicas or t in tecnicas] or list(tecnicas or [])
         for tec in variantes:
+            if _cancelar.is_set():
+                break
             rot = _rotulo(gr["rotulo"], tec, len(variantes))
             if rot in ja and not forcar:
                 continue
@@ -471,11 +643,18 @@ def planejar(cid: str, forcar: bool = False, progresso=None) -> dict:
                 if pc.get("parecer_claude"):
                     registro["parecer"] = _parecer(s)
             except Exception as e:  # noqa: BLE001
+                if _cancelar.is_set():
+                    _log(f"Caso {cid}: plano {rot} cancelado")
+                    break
                 registro.update({"estado": f"erro: {e}"[:300]})
                 _log(f"Caso {cid}: plano {rot} falhou: {e}")
                 _estado["ultimo_erro"] = f"{cid}/{rot}: {e}"
             feitos = [x for x in feitos if x.get("rotulo") != rot] + [registro]
             _gravar_caso(cid, planos=feitos, evento=f"plano {rot}: {registro.get('estado')}")
+    if _cancelar.is_set():
+        d = _gravar_caso(cid, estado="plano automático cancelado", evento="plano automático cancelado pelo usuário")
+        _log(f"Caso {cid}: {d['estado']}")
+        return d
     ok = all(str(x.get("estado", "")).startswith("pronto") for x in feitos)
     d = _gravar_caso(cid, estado="planos prontos — o físico escolhe" if ok else "plano com erro — ver detalhes")
     _log(f"Caso {cid}: {d['estado']}")
@@ -954,26 +1133,39 @@ def _laco_varredura(ger: int):
 def _executor(ger: int):
     while ger == _geracao[0]:
         try:
-            tipo, cid = _fila.get(timeout=2)
+            tipo, cid, *resto = _fila.get(timeout=2)
         except queue.Empty:
             continue
+        opc = resto[0] if resto and isinstance(resto[0], dict) else {}
         with _trava:
+            _cancelar.clear()
             _estado["atual"] = f"{tipo} {cid}"
+            _tarefa.update(tipo=tipo, caso=cid, sessao=None, detalhe=", ".join(opc.get("tecnicas") or []) or None,
+                           inicio=dt.datetime.now().isoformat(timespec="seconds"))
         try:
             if tipo == "contornar":
                 contornar(cid)
             elif tipo == "planejar":
-                planejar(cid)
+                planejar(cid, forcar=bool(opc.get("forcar")), tecnicas=opc.get("tecnicas"))
         except Exception as e:  # noqa: BLE001
-            _estado["ultimo_erro"] = f"{tipo} {cid}: {e}"
-            _log(f"{tipo} {cid} falhou: {e}")
-            try:
-                _gravar_caso(cid, estado=f"erro em {tipo}: {e}"[:200], evento=traceback.format_exc()[-800:])
-            except Exception:  # noqa: BLE001
-                pass
+            if _cancelar.is_set():
+                _log(f"{tipo} {cid} cancelado pelo usuário")
+                try:
+                    _gravar_caso(cid, estado=f"{tipo} cancelado", evento=f"{tipo} cancelado pelo usuário")
+                except Exception:  # noqa: BLE001
+                    pass
+            else:
+                _estado["ultimo_erro"] = f"{tipo} {cid}: {e}"
+                _log(f"{tipo} {cid} falhou: {e}")
+                try:
+                    _gravar_caso(cid, estado=f"erro em {tipo}: {e}"[:200], evento=traceback.format_exc()[-800:])
+                except Exception:  # noqa: BLE001
+                    pass
         finally:
             with _trava:
                 _estado["atual"] = None
+                _tarefa.update(tipo=None, caso=None, sessao=None, inicio=None, detalhe=None)
+                _cancelar.clear()
 
 
 def _garantir_executor():
@@ -1039,9 +1231,9 @@ def parar():
         _threads.clear()
 
 
-def enfileirar(tipo: str, cid: str):
+def enfileirar(tipo: str, cid: str, opcoes: dict | None = None):
     if tipo not in ("contornar", "planejar"):
         raise ValueError("Etapa: contornar ou planejar")
     caso(cid)
-    _fila.put((tipo, cid))
+    _fila.put((tipo, cid, opcoes) if opcoes else (tipo, cid))
     _garantir_executor()

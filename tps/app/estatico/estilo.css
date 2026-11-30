@@ -394,3 +394,12 @@ button.ligado { background: var(--acento2); border-color: var(--acento2); color:
 #copiloto { resize: both; overflow: hidden; min-width: 300px; min-height: 260px; max-width: 96vw; max-height: 94vh; }
 #copiloto .cp-topo { cursor: move; user-select: none; }
 #sec-iso .linha-inline { align-items: flex-end; }
+
+/* pacientes e tarefas em segundo plano */
+.pac-tc { margin-bottom: 6px; }
+.pac-plano { margin: 2px 0 0 14px; }
+.tarefa { border: 1px solid var(--borda, #30363d); border-radius: 6px; padding: 6px 8px; margin: 4px 0; }
+.tarefa button { float: right; }
+#b-tarefas.feito { color: var(--ok); border-color: #2e6b45; }
+#modal-corpo h4 { margin: 10px 0 4px; }
+#modal-corpo pre { white-space: pre-wrap; max-height: 180px; overflow: auto; }

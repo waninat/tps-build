@@ -10,9 +10,12 @@
   <div class="marca">TPS <span id="versao"></span></div>
   <nav id="menus">
     <div class="menu"><button class="menu-b">Arquivo</button><div class="menu-l">
-      <button data-acao="aba:caso">Abrir caso (CT/RTSTRUCT)…</button>
+      <button data-acao="pacientes">Pacientes…</button>
+      <button data-acao="aba:caso">Carregar nova TC (CT/RTSTRUCT)…</button>
+      <button data-acao="fechar-paciente" data-precisa="caso">Fechar paciente</button>
       <button data-acao="abrir-plano">Abrir plano salvo…</button>
       <button data-acao="casos">Casos recebidos (automação)…</button>
+      <button data-acao="tarefas">Tarefas em segundo plano…</button>
       <button data-acao="salvar" data-precisa="plano">Salvar <kbd>Ctrl+S</kbd></button>
       <hr><button data-acao="apagar-plano" data-precisa="plano">Apagar o plano atual…</button>
       <button data-acao="apagar-salvos">Apagar planos salvos…</button>
@@ -25,6 +28,8 @@
       <button data-acao="copiar" data-precisa="plano">Copiar o plano…</button>
       <button data-acao="remover" data-precisa="plano">Tirar o plano da sessão</button>
       <button data-acao="apagar-plano" data-precisa="plano">Apagar o plano…</button>
+      <hr><button data-acao="auto:3D" data-precisa="caso">Planejar 3D automático…</button>
+      <button data-acao="auto:VMAT" data-precisa="caso">Planejar VMAT automático…</button>
       <hr><button data-acao="aba:campos">Feixes</button>
       <button data-acao="aba:otim">Otimização</button>
       <button data-acao="calcular" data-precisa="campos">Calcular / otimizar <kbd>F5</kbd></button>
@@ -71,9 +76,15 @@
   <button id="b-sair" class="pequeno">Sair</button>
 </header>
 <div id="ferramentas">
+  <button id="b-pacientes" title="todos os pacientes do sistema, com as TCs e os planos de cada um">👥 Pacientes</button>
+  <button id="b-fechar-pac" disabled title="fecha o paciente aberto (o que foi salvo continua salvo)">✕ Fechar</button>
+  <span class="sep"></span>
   <button id="b-salvar" disabled title="salva todos os planos desta TC (Ctrl+S)">💾 Salvar</button>
   <span class="sep"></span>
   <button id="b-calc-topo" class="primario" disabled title="calcula ou otimiza (F5)">▶ Calcular</button>
+  <button id="b-auto-3d" disabled title="plano 3D automático neste paciente, sem depender da aprovação das estruturas: modelo do sítio e até 3 tentativas (subcampos, proteção de órgãos)">⚙ 3D auto</button>
+  <button id="b-auto-vmat" disabled title="plano VMAT automático neste paciente, sem depender da aprovação das estruturas: arco, objetivos do sítio e até 3 tentativas">⚙ VMAT auto</button>
+  <span class="sep"></span>
   <button id="b-aprovar-est-topo" disabled title="médico/físico aprova as estruturas (alvos com a prescrição no nome, ex.: PTVPelve45@25) — gatilho do plano automático">✔ Estruturas</button>
   <button id="b-aprovar-topo" disabled title="aprovar o plano (pede a senha)">✔ Plano</button>
   <button id="b-exportar-topo" disabled title="aprovação e exportação">⇪ Exportar</button>
@@ -81,6 +92,7 @@
   <button id="b-relatorio" disabled>Relatório</button>
   <button id="b-rel-medico" disabled title="1–2 páginas para o médico aprovar: imagens com isodoses, DVH, órgãos de risco e pontos de atenção">Para o médico</button>
   <button id="b-checkfilm" disabled title="DRR de cada campo com MLC e escala, para comparar com o filme de verificação">Check film</button>
+  <button id="b-tarefas" title="contornos e planos automáticos que rodam em segundo plano: ver o andamento e cancelar">⏳ Tarefas</button>
   <button id="b-auditoria" class="oculto" title="Trilha de auditoria e usuários">Auditoria</button>
   <span class="sep"></span>
   <label class="ferr-l" title="janela/nível do CT em todas as vistas">CT<select id="wl-preset"></select></label>
@@ -122,6 +134,7 @@
       <button class="aba" data-aba="abrir">Abrir plano</button>
     </div>
     <div class="painel-aba" id="aba-ct">
+      <button id="b-pacientes-aba" class="pequeno" title="todos os pacientes do sistema, com as TCs e os planos de cada um">👥 Pacientes do sistema…</button>
       <label>Pasta com CT e RTSTRUCT (neste computador)
         <span class="linha-inline"><input id="ct-pasta" placeholder="C:\Exportados\Paciente123"><button class="pequeno so-janela oculto" data-pasta="ct-pasta" title="procurar a pasta">📁</button></span></label>
       <button id="b-ct" class="primario">Carregar pasta</button>

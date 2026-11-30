@@ -373,11 +373,19 @@ function ligar() {
     $("#bev-dica").textContent = des ? "clique os vértices (duplo clique fecha) ou arraste à mão livre · Esc cancela" : "arraste a ponta da lâmina ou o jaw (Shift + arrastar: jaw sobre a lâmina)";
     E.bevDes = { pts: [], mouse: null, livre: false }; desenharBev();
   };
-  $("#b-ct").onclick = () => tentar(async () => abrirCaso(await api("POST", "/api/caso/ct", { pasta: $("#ct-pasta").value.trim() }, "Lendo CT e estruturas…")));
+  $("#b-ct").onclick = () => tentar(async () => carregarTC(await api("POST", "/api/caso/ct", { pasta: $("#ct-pasta").value.trim(), registrar: true }, "Lendo CT e estruturas…"), false));
   $("#ct-upload").onchange = (ev) => tentar(async () => {
     const fd = new FormData(); for (const f of ev.target.files) fd.append("arquivos", f, f.name);
-    abrirCaso(await api("POST", "/api/caso/upload", fd, `Enviando ${ev.target.files.length} arquivos…`));
+    try { await carregarTC(await api("POST", "/api/caso/upload?registrar=1", fd, `Enviando ${ev.target.files.length} arquivos…`), true); }
+    finally { ev.target.value = ""; }
   });
+  $("#b-pacientes").onclick = () => tentar(janelaPacientes);
+  $("#b-pacientes-aba").onclick = () => tentar(janelaPacientes);
+  $("#b-fechar-pac").onclick = () => tentar(fecharPaciente);
+  $("#b-tarefas").onclick = () => tentar(janelaTarefas);
+  $("#b-auto-3d").onclick = () => tentar(() => planoAutomatico("3D"));
+  $("#b-auto-vmat").onclick = () => tentar(() => planoAutomatico("VMAT"));
+  setInterval(atualizarTarefas, 8000); setTimeout(atualizarTarefas, 1500);
   $("#b-fantoma").onclick = () => tentar(async () => abrirCaso(await api("POST", "/api/caso/fantoma", {
     tipo: $("#f-tipo").value, largura: +$("#f-larg").value * 10, espessura: +$("#f-esp").value * 10,
     comprimento: +$("#f-comp").value * 10, paciente_id: $("#f-id").value, paciente_nome: $("#f-nome").value }, "Criando fantoma…")));
@@ -762,7 +770,14 @@ function atualizar(r) {
   listarCampos(); tabelas(); atualizarBarra();
   $("#avisos").innerHTML = (r.avisos || []).map(a => `<li>${a}</li>`).join("");
   $("#n-avisos").textContent = (r.avisos || []).length || "";
-  if (p && (p.tecnica === "IMRT" || p.tecnica === "VMAT" || p.tecnica === "DCA") && $("#o-tecnica").value !== p.tecnica) { $("#o-tecnica").value = p.tecnica; $("#o-tecnica").onchange(); }
+  if (p) {                                                // a técnica da tela acompanha o plano
+    const sel = $("#o-tecnica"), arco = (p.campos || []).some(c => c.arco_fim != null), tem = t => Array.from(sel.options).some(o => o.value === t);
+    let t = sel.value;
+    if (E._tecDoPlano !== p.rotulo) { E._tecDoPlano = p.rotulo; if (tem(p.tecnica)) t = p.tecnica; }
+    else if (p.tecnica === "IMRT" || p.tecnica === "VMAT" || p.tecnica === "DCA") t = p.tecnica;
+    if ((t === "VMAT" || t === "DCA") && !arco && (p.campos || []).length) t = p.tecnica === "IMRT" ? "IMRT" : "3D";   // campos estáticos (ex.: box)
+    if (t !== sel.value) { sel.value = t; sel.onchange(); }
+  }
   { const sel = $("#dca-oars"), atual = new Set(Array.from(sel.selectedOptions).map(o => o.value));
     const alvo = p && p.prescricao.estrutura_alvo;
     sel.innerHTML = (r.estruturas || []).filter(e => e.nome !== alvo && !/^(EXTERNAL|BOLUS)$/i.test(e.tipo) &&
@@ -1874,6 +1889,10 @@ async function acao(a) {
     case "copiloto": abrirCopiloto(); break;
     case "aprovar-est": await aprovarEstruturas(); break;
     case "casos": await janelaCasos(); break;
+    case "pacientes": await janelaPacientes(); break;
+    case "fechar-paciente": await fecharPaciente(); break;
+    case "tarefas": await janelaTarefas(); break;
+    case "auto": await planoAutomatico(arg); break;
     case "automacao": await janelaAutomacao(); break;
     case "assistente": abaEsquerda("otim"); await assistente(); break;
     case "qa": abaEsquerda("aprov"); $("#sec-qa").open = true; break;
@@ -1904,8 +1923,10 @@ function atualizarBarra() {
   $("#b-plano-apagar").disabled = !p || p.estado !== "RASCUNHO";
   $$("[data-precisa]").forEach(b => {
     const q = b.dataset.precisa;
-    b.disabled = q === "plano" ? !p : q === "dose" ? !(p && r.dose_atualizada) : !(p && p.campos.length);
+    b.disabled = q === "caso" ? !r : q === "plano" ? !p : q === "dose" ? !(p && r.dose_atualizada) : !(p && p.campos.length);
   });
+  $("#b-fechar-pac").disabled = !r;
+  $("#b-auto-3d").disabled = $("#b-auto-vmat").disabled = !(r && r.tipo === "ct");
   if (r) listarObjetivos();
 }
 
@@ -2462,7 +2483,127 @@ async function aprovarEstruturas() {
     <label>Sua senha (médico/físico)<input name="senha" type="password"></label>`, { ok: "Aprovar" });
   const r = await api("POST", `/api/${E.sid}/estruturas/aprovar`, { senha: v.senha }, "Aprovando as estruturas…");
   atualizar(r.resumo);
-  aviso(r.plano_na_fila ? `Estruturas aprovadas. Plano automático na fila (${r.ptvs.map(p => p.nome).join(", ")}).` : (r.aviso || "Estruturas aprovadas."), !r.aviso);
+  aviso(r.plano_na_fila ? `Estruturas aprovadas. Plano automático na fila (${r.ptvs.map(p => p.nome).join(", ")}): acompanhe em ⏳ Tarefas.` : (r.aviso || "Estruturas aprovadas."), !r.aviso);
+  atualizarTarefas();
+}
+// ---- pacientes, TC repetida, fechar, plano automático na sessão, tarefas em segundo plano
+async function carregarTC(r, enviada) {
+  if (!r.ja_existe) return abrirCaso(r);
+  const n = (r.casos || []).length, planos = (r.casos || []).flatMap(c => c.planos || []);
+  let escolha = null;
+  const pr = modal("Paciente já está no sistema", `<p><b>${esc(r.paciente || "")}</b> <span class="pequeno-txt">${esc(r.paciente_id || "")}</span> já tem
+    ${n} TC${n === 1 ? "" : "s"} no sistema${planos.length ? ` e ${planos.length} plano(s): ${planos.map(esc).join(", ")}` : ""}.
+    ${r.mesma_serie ? `<br><span class="avisotxt">Esta mesma série de TC já foi carregada (caso ${esc(r.mesma_serie)}).</span>` : ""}</p>
+    <div class="botoes"><button id="tc-existente" class="primario">Abrir o que já existe</button>
+      <button id="tc-nova">Carregar como outra TC deste paciente</button></div>
+    <p class="pequeno-txt">Como outra TC, ela fica no mesmo paciente (Pacientes…), junto com as TCs e os planos anteriores.</p>`, { ok: "Cancelar", cancelar: false });
+  const fechar = () => $("#modal-ok").click();
+  $("#tc-existente").onclick = () => { escolha = "existente"; fechar(); };
+  $("#tc-nova").onclick = () => { escolha = "nova"; fechar(); };
+  await pr;
+  if (escolha === "existente") {
+    const cid = r.mesma_serie || (r.casos[0] || {}).id;
+    return abrirCaso(await api("POST", `/api/casos/${encodeURIComponent(cid)}/abrir`, {}, "Abrindo o paciente…"));
+  }
+  if (escolha === "nova") return abrirCaso(await api("POST", "/api/caso/ct",
+    { pasta: r.pasta, registrar: true, confirmado: true, mover: !!enviada, exigir_rtstruct: !!enviada }, "Lendo CT e estruturas…"));
+}
+async function fecharPaciente() {
+  if (!E.sid) return;
+  await modal("Fechar paciente", `<p>Fechar ${esc((E.resumo && E.resumo.paciente && E.resumo.paciente.nome) || "o paciente")}?</p>
+    <p class="pequeno-txt">O que não foi salvo (💾 Salvar) se perde. Planos salvos e TCs continuam em Pacientes….</p>`, { ok: "Fechar paciente" });
+  try { await api("DELETE", `/api/${E.sid}`); } catch (e) { /* a sessão já tinha saído */ }
+  location.reload();
+}
+async function janelaPacientes() {
+  const lista = await api("GET", "/api/pacientes");
+  const data = (t) => esc(String(t || "").replace("T", " ").slice(0, 16));
+  const linhas = lista.map((p, k) => `<tr data-pac="${esc((p.nome + " " + p.id).toLowerCase())}">
+    <td><b>${esc(p.nome || "(sem nome)")}</b><div class="pequeno-txt">${esc(p.id || "sem ID")} · ${data(p.atualizado)}</div></td>
+    <td>${p.tcs.map(t => `<div class="pac-tc"><button class="pequeno" data-abrir-caso="${esc(t.caso)}" title="abre a TC com as estruturas mais recentes">TC ${esc(t.data_tc || t.caso)}</button>
+        <span class="pequeno-txt">${t.cortes ? t.cortes + " cortes · " : ""}${esc(t.estado || "")}${t.estruturas_aprovadas ? " · estruturas aprovadas" : ""}</span>
+        ${t.planos.map(x => `<div class="pac-plano">↳ <button class="pequeno" data-abrir-plano="${esc(t.caso)}" data-plano="${esc(x.rotulo)}" ${x.arquivo ? "" : "disabled"}>${esc(x.rotulo)}</button>
+          <span class="pequeno-txt">${esc(x.tecnica || "")} · ${esc(x.estado || "")}${x.hi != null ? ` · HI ${x.hi}` : ""}</span></div>`).join("")}</div>`).join("") || '<span class="pequeno-txt">sem TC no sistema</span>'}</td>
+    <td>${p.planos_salvos.map(x => `<div><button class="pequeno" data-abrir-salvo="${esc(x.arquivo)}">${esc(x.rotulo)}</button>
+        <span class="pequeno-txt">${esc(x.estado || "")} · ${data(x.atualizado)}</span></div>`).join("") || ""}</td></tr>`).join("");
+  const pr = modal("Pacientes", `<div class="linha-inline"><input id="pac-busca" placeholder="buscar por nome ou ID">
+      <button id="pac-nova" class="pequeno" title="carregar uma TC nova (pasta com CT e RTSTRUCT)">＋ Carregar nova TC…</button></div>
+    ${lista.length ? `<table class="tabela-casos"><thead><tr><th>Paciente</th><th>TCs e planos automáticos</th><th>Planos salvos</th></tr></thead><tbody>${linhas}</tbody></table>`
+      : "<p>Nenhum paciente ainda. Carregue uma TC (pasta com CT e RTSTRUCT).</p>"}`, { ok: "Fechar", cancelar: false });
+  $("#modal .caixa").classList.add("larga");
+  const fechar = () => { $("#modal-ok").click(); };
+  $("#pac-busca").oninput = () => { const q = $("#pac-busca").value.trim().toLowerCase();
+    $$("#modal-corpo tr[data-pac]").forEach(tr => tr.classList.toggle("oculto", !!q && !tr.dataset.pac.includes(q))); };
+  $("#pac-nova").onclick = () => { fechar(); abaEsquerda("caso"); $(".aba[data-aba=ct]").click(); };
+  $$("#modal-corpo [data-abrir-caso]").forEach(b => b.onclick = () => tentar(async () => {
+    const r = await api("POST", `/api/casos/${encodeURIComponent(b.dataset.abrirCaso)}/abrir`, {}, "Abrindo a TC…"); fechar(); await abrirCaso(r); }));
+  $$("#modal-corpo [data-abrir-plano]").forEach(b => b.onclick = () => tentar(async () => {
+    const r = await api("POST", `/api/casos/${encodeURIComponent(b.dataset.abrirPlano)}/abrir`, { plano: b.dataset.plano }, "Abrindo o plano…"); fechar(); await abrirCaso(r); }));
+  $$("#modal-corpo [data-abrir-salvo]").forEach(b => b.onclick = () => tentar(async () => {
+    const r = await api("POST", "/api/caso/abrir", { arquivo: b.dataset.abrirSalvo }, "Abrindo o plano…"); fechar(); await abrirCaso(r); }));
+  try { await pr; } finally { $("#modal .caixa").classList.remove("larga"); }
+}
+async function planoAutomatico(tec) {
+  const r = E.resumo;
+  if (!r || r.tipo !== "ct") throw new Error("Abra um paciente (TC com estruturas)");
+  const ests = (r.estruturas || []).filter(e => !/^(EXTERNAL|BOLUS)$/i.test(e.tipo) && e.volume_cc > 0);
+  const rx = r.plano && r.plano.prescricao;
+  const noNome = (n) => { const m = /@\s*(\d+)\s*$/.exec(n), d = /(\d+(?:[.,]\d+)?)\s*(?:c?gy)?\s*@/i.exec(n);
+    return m && d ? { dose: +d[1].replace(",", ".") >= 100 ? +d[1] / 100 : +d[1].replace(",", "."), fx: +m[1] } : null; };
+  const padrao = (rx && rx.estrutura_alvo) || (ests.find(e => /^PTV.*@/i.test(e.nome)) || ests.find(e => /^PTV/i.test(e.nome)) || ests[0] || {}).nome;
+  const pn = noNome(padrao || "") || {};
+  const pr = modal(`Planejar ${tec} automático`, `<p class="pequeno-txt">${tec === "3D" ? "Aplica o modelo do sítio e faz até 3 tentativas (subcampos em todos os campos, proteção dos órgãos que passarem do limite)."
+      : "Cria o arco, os objetivos do sítio e otimiza (método padrão), com até 3 tentativas."} Não depende da aprovação das estruturas. O plano entra nesta sessão como rascunho, com a dose, para você avaliar.</p>
+    <label>Alvo<select name="alvo">${ests.map(e => `<option ${e.nome === padrao ? "selected" : ""}>${esc(e.nome)}</option>`).join("")}</select></label>
+    <div class="linha2"><label>Dose total (Gy)<input name="dose" type="number" step="0.1" value="${(rx && rx.dose_total_gy) || pn.dose || 50}"></label>
+      <label>Frações<input name="fx" type="number" step="1" value="${(rx && rx.fracoes) || pn.fx || 25}"></label></div>
+    <label>Sítio<select name="sitio"><option value="">automático (pelo nome do alvo e do exame)</option>
+      ${["prostata", "reto", "pelve_ginecologica", "mama", "pulmao", "esofago", "encefalo", "cabeca_pescoco"].map(x => `<option>${x}</option>`).join("")}</select></label>`, { ok: "Planejar" });
+  $("#modal-corpo [name=alvo]").onchange = (ev) => { const q = noNome(ev.target.value); if (q) { $("#modal-corpo [name=dose]").value = q.dose; $("#modal-corpo [name=fx]").value = q.fx; } };
+  const v = await pr;
+  if (!v) return;
+  if (!(+v.dose > 0) || !(+v.fx > 0)) throw new Error("Informe a dose e as frações");
+  const t = acompanharProgresso();
+  let res;
+  try { res = await api("POST", `/api/${E.sid}/plano_automatico`, { tecnica: tec, alvo: v.alvo, dose_total: +v.dose, fracoes: +v.fx, sitio: v.sitio || null },
+    `Plano ${tec} automático (pode levar vários minutos)…`); } finally { clearInterval(t); }
+  E.campoSel = null; E.dvh = null; E.sobre = {};
+  atualizar(res.resumo); preencherPrescricao(E.resumo); desenharTudo(); abaEsquerda("campos");
+  const h = (res.tentativas || []).filter(x => x.penalidade != null);
+  aviso(`Plano ${res.rotulo} pronto (sítio ${res.sitio}; tentativa ${res.escolhida || 1} de ${h.length || 1}). Avalie antes de aprovar.`, true);
+}
+const TAREFA = { contornar: "Contorno automático", planejar: "Plano automático" };
+async function atualizarTarefas() {
+  if (!E.token) return;
+  try {
+    const t = await fetch("/api/tarefas", { headers: { "X-Token": E.token } }).then(x => x.ok ? x.json() : null);
+    if (!t) return;
+    const n = (t.atual ? 1 : 0) + (t.fila || []).length;
+    $("#b-tarefas").textContent = n ? `⏳ Tarefas (${n})` : "⏳ Tarefas";
+    $("#b-tarefas").classList.toggle("feito", !!n);
+    return t;
+  } catch (e) { /* servidor ocupado: tenta de novo depois */ }
+}
+async function janelaTarefas() {
+  const corpo = (t) => {
+    const a = t.atual, quem = (x) => `${esc(x.paciente || "")} <span class="pequeno-txt">${esc(x.paciente_id || "")} · ${esc(x.caso || "")}</span>`;
+    return `<h4>Em andamento</h4>${a ? `<div class="tarefa"><b>${TAREFA[a.tipo] || esc(a.tipo)}</b>${a.detalhe ? ` (${esc(a.detalhe)})` : ""} — ${quem(a)}
+        <div class="pequeno-txt">desde ${esc(String(a.inicio || "").slice(11, 16))}${a.progresso ? " · " + esc(a.progresso) : ""}</div>
+        <button class="pequeno perigo" id="tf-cancelar" ${a.cancelando ? "disabled" : ""}>${a.cancelando ? "Cancelando…" : "Cancelar"}</button></div>` : '<p class="pequeno-txt">Nada rodando em segundo plano.</p>'}
+      <h4>Na fila (${t.fila.length})</h4>${t.fila.map(f => `<div class="tarefa">${TAREFA[f.tipo] || esc(f.tipo)}${f.opcoes && f.opcoes.tecnicas ? ` (${f.opcoes.tecnicas.map(esc).join(", ")})` : ""} — ${quem(f)}
+        <button class="pequeno" data-tf-caso="${esc(f.caso)}" data-tf-tipo="${esc(f.tipo)}">Tirar da fila</button></div>`).join("") || '<p class="pequeno-txt">Fila vazia.</p>'}
+      ${t.ultimo_erro ? `<p class="avisotxt">Último erro: ${esc(t.ultimo_erro)}</p>` : ""}
+      <details><summary>Registro</summary><pre class="pequeno-txt">${(t.log || []).slice().reverse().map(esc).join("\n")}</pre></details>`;
+  };
+  const ligar = () => {
+    if ($("#tf-cancelar")) $("#tf-cancelar").onclick = () => tentar(async () => { desenhar(await api("POST", "/api/tarefas/cancelar", { atual: true })); aviso("Cancelamento pedido: a tarefa para na próxima etapa", true); });
+    $$("#modal-corpo [data-tf-caso]").forEach(b => b.onclick = () => tentar(async () => desenhar(await api("POST", "/api/tarefas/cancelar", { caso: b.dataset.tfCaso, tipo: b.dataset.tfTipo }))));
+  };
+  const desenhar = (t) => { const ab = $("#modal-corpo details") && $("#modal-corpo details").open; $("#modal-corpo").innerHTML = corpo(t); if (ab) $("#modal-corpo details").open = true; ligar(); };
+  const pr = modal("Tarefas em segundo plano", corpo(await api("GET", "/api/tarefas")), { ok: "Fechar", cancelar: false });
+  ligar();
+  const tm = setInterval(async () => { const t = await atualizarTarefas(); if (t && !$("#modal").classList.contains("oculto") && $("#modal-titulo").textContent === "Tarefas em segundo plano") desenhar(t); }, 3000);
+  try { await pr; } finally { clearInterval(tm); }
 }
 async function janelaCasos() {
   const lista = await api("GET", "/api/casos");
@@ -2474,7 +2615,9 @@ async function janelaCasos() {
       ${p.parecer && p.parecer.resumo ? `<div class="pequeno-txt">${esc(p.parecer.resumo)}</div>` : ""}</div>`).join("")}</td>
     <td><button class="pequeno" data-abrir-caso="${esc(c.id)}">Abrir TC</button>
       <button class="pequeno" data-etapa="contornar" data-caso="${esc(c.id)}" title="refaz o contorno automático">Recontornar</button>
-      <button class="pequeno" data-etapa="planejar" data-caso="${esc(c.id)}" title="faz os planos que faltam">Planejar</button></td></tr>`).join("");
+      <button class="pequeno" data-etapa="planejar" data-caso="${esc(c.id)}" title="faz os planos que faltam">Planejar</button>
+      <button class="pequeno" data-etapa="planejar" data-tec="3D" data-caso="${esc(c.id)}" title="faz (ou refaz) só o plano 3D automático, em segundo plano">3D auto</button>
+      <button class="pequeno" data-etapa="planejar" data-tec="VMAT" data-caso="${esc(c.id)}" title="faz (ou refaz) só o plano VMAT automático, em segundo plano">VMAT auto</button></td></tr>`).join("");
   const pr = modal("Casos recebidos", lista.length ? `<table class="tabela-casos"><thead><tr><th>Paciente</th><th>Estado</th><th>PTVs</th><th>Planos</th><th></th></tr></thead>
     <tbody>${linhas}</tbody></table>` : `<p>Nenhum caso ainda. Ligue a automação em Ferramentas › Automação (pasta de entrada ou receptor DICOM).</p>`,
     { ok: "Fechar", cancelar: false });
@@ -2485,7 +2628,8 @@ async function janelaCasos() {
   $$("[data-abrir-plano]").forEach(b => b.onclick = () => tentar(async () => {
     const r = await api("POST", `/api/casos/${encodeURIComponent(b.dataset.abrirPlano)}/abrir`, { plano: b.dataset.plano }, "Abrindo o plano…"); fechar(); await abrirCaso(r); }));
   $$("[data-etapa]").forEach(b => b.onclick = () => tentar(async () => {
-    await api("POST", `/api/casos/${encodeURIComponent(b.dataset.caso)}/${b.dataset.etapa}`); aviso("Na fila da automação", true); }));
+    await api("POST", `/api/casos/${encodeURIComponent(b.dataset.caso)}/${b.dataset.etapa}`, b.dataset.tec ? { tecnicas: [b.dataset.tec], forcar: true } : {});
+    aviso("Na fila: acompanhe em ⏳ Tarefas", true); atualizarTarefas(); }));
   try { await pr; } finally { $("#modal .caixa").classList.remove("larga"); }
 }
 async function janelaAutomacao() {
