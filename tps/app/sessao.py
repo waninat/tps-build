@@ -3139,6 +3139,13 @@ class Sessao:
             return None
         if dose.shape != self.grade.eta.shape or any(c.nome not in um for c in plano.campos):
             return None
+        try:                                             # modelo de feixe mudou desde o cálculo: a dose não vale
+            atual = json.dumps(_limpo(self._info_modelo()), sort_keys=True, default=str)
+            salvo = json.dumps(_limpo(plano.modelo_feixe), sort_keys=True, default=str)
+            if plano.modelo_feixe and atual != salvo:
+                return None
+        except Exception:  # noqa: BLE001
+            return None
         return um, dose, dados["resultado"]
 
     def abrir(self, arquivo: str | Path):

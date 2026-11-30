@@ -17,6 +17,11 @@ def _ok(r):
     return r.json()
 
 
+def _com_tc(c):
+    """Pacientes com TC no sistema (o banco de planos de outros testes pode trazer pacientes só com plano salvo)."""
+    return [p for p in _ok(c.get("/api/pacientes")) if p["tcs"]]
+
+
 @pytest.fixture(scope="module")
 def cli(tmp_path_factory):
     home = tmp_path_factory.mktemp("home_v0914")
@@ -40,14 +45,14 @@ def test_tc_repetida_avisa_e_entra_como_outra_tc_do_paciente(cli):
     c, caso = cli
     r = _ok(c.post("/api/caso/ct", json={"pasta": str(caso), "registrar": True}))
     assert "ja_existe" not in r and r["id"]                       # 1ª vez: abre e vira um caso do sistema
-    pacs = _ok(c.get("/api/pacientes"))
+    pacs = _com_tc(c)
     assert len(pacs) == 1 and len(pacs[0]["tcs"]) == 1
     r2 = _ok(c.post("/api/caso/ct", json={"pasta": str(caso), "registrar": True}))
     assert r2["ja_existe"] and r2["mesma_serie"] == pacs[0]["tcs"][0]["caso"] and len(r2["casos"]) == 1
-    assert len(_ok(c.get("/api/pacientes"))[0]["tcs"]) == 1       # sem confirmar, nada é carregado
+    assert len(_com_tc(c)[0]["tcs"]) == 1                         # sem confirmar, nada é carregado
     r3 = _ok(c.post("/api/caso/ct", json={"pasta": str(caso), "registrar": True, "confirmado": True}))
     assert r3["id"] and "ja_existe" not in r3
-    pacs = _ok(c.get("/api/pacientes"))
+    pacs = _com_tc(c)
     assert len(pacs) == 1 and len(pacs[0]["tcs"]) == 2            # mesma pessoa, duas TCs
     r4 = _ok(c.post(f"/api/casos/{pacs[0]['tcs'][0]['caso']}/abrir", json={}))   # abrir o que já existe
     assert r4["id"]
@@ -68,8 +73,8 @@ def test_plano_salvo_abre_com_a_dose(cli):
     hi = r["resultado"]["hi"]
     arq = Path(_ok(c.post(f"/api/{sid}/salvar", json={}))["arquivo"])
     assert arq.with_suffix(".dose.npz").exists()
-    pacs = _ok(c.get("/api/pacientes"))                           # o plano salvo fica no mesmo paciente da TC
-    assert len(pacs) == 1 and len(pacs[0]["tcs"]) == 1 and [x["rotulo"] for x in pacs[0]["planos_salvos"]] == ["DOSE1"]
+    pacs = _com_tc(c)                                             # o plano salvo fica no mesmo paciente da TC
+    assert len(pacs) == 1 and len(pacs[0]["tcs"]) == 1 and "DOSE1" in [x["rotulo"] for x in pacs[0]["planos_salvos"]]
     a = _ok(c.post("/api/caso/abrir", json={"arquivo": str(arq)}))
     assert a["dose_atualizada"] and a["resultado"]["hi"] == pytest.approx(hi)     # isodoses sem recalcular
     assert _ok(c.get(f"/api/{a['id']}/dvh"))
@@ -90,7 +95,7 @@ def test_tarefas_em_segundo_plano_fila_e_cancelar(cli, monkeypatch):
     from tps.app import automacao as A
     monkeypatch.setattr(A, "_garantir_executor", lambda: None)   # a fila fica parada para o teste
     _ok(c.post("/api/caso/ct", json={"pasta": str(caso), "registrar": True}))
-    cid = _ok(c.get("/api/pacientes"))[0]["tcs"][0]["caso"]
+    cid = _com_tc(c)[0]["tcs"][0]["caso"]
     _ok(c.post(f"/api/casos/{cid}/planejar", json={"tecnicas": ["3D"]}))
     _ok(c.post(f"/api/casos/{cid}/contornar", json={}))
     t = _ok(c.get("/api/tarefas"))

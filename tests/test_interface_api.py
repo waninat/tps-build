@@ -226,7 +226,7 @@ def test_densidade_bolus_pontos_e_pdf(cli):
     arq = _ok(c.post(f"/api/{sid}/salvar"))["arquivo"]
     s3 = _ok(c.post("/api/caso/abrir", json={"arquivo": arq}))
     assert s3["plano"]["estado"] == "APROVADO" and s3["plano"]["bolus"] and s3["plano"]["densidades"]
-    assert c.post(f"/api/{s3['id']}/exportar", json={"senha": "senha-forte-1"}).status_code == 400   # sem dose
+    assert s3["dose_atualizada"]                          # 0.9.14: a dose salva volta com o plano
     s4 = _ok(c.post(f"/api/{s3['id']}/calcular", json={}))
     assert s4["dose_atualizada"] and s4["plano"]["estado"] == "APROVADO"
     assert s4["plano"]["pontos"][0]["total_gy"] == pytest.approx(s2["plano"]["pontos"][0]["total_gy"], rel=1e-4)
