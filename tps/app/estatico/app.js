@@ -18,6 +18,10 @@ if (E.isoCfg.unidade === "gy" && E.isoCfg.niveis && E.isoCfg.niveis.length && !E
 E.isoCfg.v2 = true;
 const NIVEIS_PADRAO = [30, 50, 70, 80, 90, 95, 100, 105, 107, 110];
 try { E.token = sessionStorage.getItem("tps_token"); } catch (e) { /* sem storage */ }
+try {                                                    // janela aberta por "Outra janela": o login vem no endereço
+  const m = /[#&]t=([^&]+)/.exec(location.hash || "");
+  if (m) { E.token = decodeURIComponent(m[1]); sessionStorage.setItem("tps_token", E.token); history.replaceState(null, "", location.pathname); }
+} catch (e) { /* ok */ }
 const ISO_CORES = { 30: "#3355ff", 50: "#00b7ff", 70: "#00e08a", 80: "#9be000", 90: "#ffe100", 95: "#ffae00",
                     100: "#ff7a00", 105: "#ff2d55", 107: "#ff00c8", 110: "#ffffff" };
 
@@ -58,7 +62,21 @@ async function api(metodo, url, corpo, msg) {
     return j;
   } finally { if (msg) ocupado(null); }
 }
-function ocupado(msg) { $("#ocupado").classList.toggle("oculto", !msg); if (msg) $("#ocupado-txt").textContent = msg; }
+function ocupado(msg) { $("#ocupado").classList.toggle("oculto", !msg); if (msg) $("#ocupado-txt").textContent = msg; else $("#oc-cancelar").classList.add("oculto"); }
+// Outra janela do TPS (até 3): outro paciente enquanto um cálculo roda. A janela nova já entra com o mesmo login.
+function voxelPadrao() { const v = +($("#ct-voxel") && $("#ct-voxel").value); return v >= 1.5 && v <= 6 ? v : 3; }
+async function novaJanela() {
+  const url = location.origin + "/#t=" + encodeURIComponent(E.token || "");
+  if (window.pywebview && window.pywebview.api && window.pywebview.api.nova_janela) {
+    const r = await window.pywebview.api.nova_janela(url);
+    if (r && !r.ok) aviso(r.erro || "Não foi possível abrir outra janela");
+    return;
+  }
+  E._janelas = (E._janelas || []).filter(w => w && !w.closed);
+  if (E._janelas.length >= 2) return aviso("Já há 3 janelas abertas");
+  const w = window.open(url, "_blank");
+  if (w) E._janelas.push(w); else aviso("O navegador bloqueou a nova janela (permita pop-ups para o TPS)");
+}
 let toastT = null;
 function aviso(msg, info = false) {
   const t = $("#toast"); t.textContent = msg; t.className = info ? "info" : "";
@@ -373,11 +391,20 @@ function ligar() {
     $("#bev-dica").textContent = des ? "clique os vértices (duplo clique fecha) ou arraste à mão livre · Esc cancela" : "arraste a ponta da lâmina ou o jaw (Shift + arrastar: jaw sobre a lâmina)";
     E.bevDes = { pts: [], mouse: null, livre: false }; desenharBev();
   };
-  $("#b-ct").onclick = () => tentar(async () => carregarTC(await api("POST", "/api/caso/ct", { pasta: $("#ct-pasta").value.trim(), registrar: true }, "Lendo CT e estruturas…"), false));
+  $("#b-ct").onclick = () => tentar(async () => carregarTC(await api("POST", "/api/caso/ct", { pasta: $("#ct-pasta").value.trim(), registrar: true, voxel_mm: voxelPadrao() }, "Lendo CT e estruturas…"), false));
   $("#ct-upload").onchange = (ev) => tentar(async () => {
     const fd = new FormData(); for (const f of ev.target.files) fd.append("arquivos", f, f.name);
-    try { await carregarTC(await api("POST", "/api/caso/upload?registrar=1", fd, `Enviando ${ev.target.files.length} arquivos…`), true); }
+    try { await carregarTC(await api("POST", `/api/caso/upload?registrar=1&voxel_mm=${voxelPadrao()}`, fd, `Enviando ${ev.target.files.length} arquivos…`), true); }
     finally { ev.target.value = ""; }
+  });
+  $("#ct-voxel").value = String(lerGuardado("tps_voxel") || 3);
+  if (!$("#ct-voxel").value) $("#ct-voxel").value = "3";
+  $("#ct-voxel").onchange = () => guardar("tps_voxel", +$("#ct-voxel").value);
+  $("#oc-janela").onclick = () => tentar(novaJanela);
+  $("#oc-cancelar").onclick = () => tentar(async () => {
+    $("#oc-cancelar").disabled = true;
+    try { await fetch(`/api/${E.sid}/cancelar`, { method: "POST", headers: { "X-Token": E.token } }); $("#ocupado-txt").textContent = "Cancelando: o cálculo para na próxima etapa…"; }
+    finally { setTimeout(() => { $("#oc-cancelar").disabled = false; }, 4000); }
   });
   $("#b-pacientes").onclick = () => tentar(janelaPacientes);
   $("#b-pacientes-aba").onclick = () => tentar(janelaPacientes);
@@ -570,6 +597,7 @@ function algoritmoDoForm() {
   return { ...(a ? { algoritmo: a } : {}), incerteza_mc: +$("#o-mc-inc").value, dose_na_agua: $("#o-mc-agua").checked };
 }
 function acompanharProgresso() {                          // etapa do cálculo (o servidor responde sem a trava)
+  $("#oc-cancelar").classList.remove("oculto");            // cálculo longo: dá para cancelar
   return setInterval(async () => {
     try { const pr = await fetch(`/api/${E.sid}/progresso`, { headers: { "X-Token": E.token } }).then(x => x.json());
       if (pr.progresso) $("#ocupado-txt").textContent = pr.progresso; } catch (e) { /* ok */ }
@@ -665,7 +693,7 @@ function atualizar(r) {
     const d = dens[e.nome], dv = d == null ? "" : (typeof d === "object" ? d.valor : d), dm = d && typeof d === "object" ? d.modo : "forcar";
     const trav = aprovEst.has(e.nome);
     return `<li><input type="checkbox" data-est="${esc(e.nome)}" ${E.ocultas.has(e.nome) ? "" : "checked"}>
-    <span class="cor" style="background:rgb(${e.cor})"></span><span class="est-nome" title="${esc(e.nome)}">${esc(e.nome)}</span>${trav ? `<span title="aprovada: desaprove para alterar ou apagar">🔒</span>` : ""}<span class="vol">${e.volume_cc} cc</span>
+    <span class="cor ${(E.estVisPor || {})[e.nome] ? "com-visual" : ""}" data-vis-est="${esc(e.nome)}" title="visual desta estrutura: contorno ou sólida e transparência, nos cortes e no BEV separadamente" style="background:rgb(${e.cor})"></span><span class="est-nome" title="${esc(e.nome)}">${esc(e.nome)}</span>${trav ? `<span title="aprovada: desaprove para alterar ou apagar">🔒</span>` : ""}<span class="vol">${e.volume_cc} cc</span>
     <button class="pequeno" data-centro-est="${esc(e.nome)}" title="ir para o centro de ${esc(e.nome)} nas 3 vistas">⌖</button>
     <button class="pequeno" data-info-est="${esc(e.nome)}" title="HU e densidade médias, volume e extensão">ⓘ</button>
     <button class="pequeno rem-est" data-rem-est="${esc(e.nome)}" ${trav ? "disabled" : ""} title="${trav ? "aprovada: desaprove as estruturas para apagar" : "apagar a estrutura " + esc(e.nome)}">🗑</button>
@@ -686,6 +714,7 @@ function atualizar(r) {
     for (const v of Object.keys(VISTAS)) { const Z = E.vz && E.vz[v]; if (Z && Z.z > 1) { const V = VISTAS[v], k = { x: 0, y: 1, z: 2 }; centralizarEm(v, [i.centro_mm[k[V.h]], i.centro_mm[k[V.v]]]); } }
   }));
   $$("[data-info-est]").forEach(b => b.onclick = () => tentar(() => infoEstrutura(b.dataset.infoEst)));
+  $$("[data-vis-est]").forEach(b => b.onclick = () => tentar(() => visualEstrutura(b.dataset.visEst)));
   $$("[data-rem-est]").forEach(b => b.onclick = () => tentar(async () => {
     if (!confirm(`Apagar a estrutura ${b.dataset.remEst}? (sai também do RTSTRUCT exportado)`)) return;
     atualizar(await api("DELETE", `/api/${E.sid}/estrutura/${encodeURIComponent(b.dataset.remEst)}`));
@@ -731,7 +760,8 @@ function atualizar(r) {
   $("#b-calc").disabled = !temPlano || aprovado || !p.campos.length;
   $("#b-aprovar").disabled = !temPlano || aprovado || !r.dose_atualizada;
   $("#b-desaprovar").disabled = !aprovado;
-  $("#b-exportar").disabled = !aprovado;
+  $("#b-exportar").disabled = !(temPlano && r.dose_atualizada);
+  $("#b-exportar").textContent = aprovado ? "Exportar RTPLAN" : "Exportar sem aprovar…";
   $("#b-qa").disabled = !(temPlano && r.dose_atualizada);
   $("#b-salvar").disabled = !temPlano; $("#b-relatorio").disabled = !temPlano; $("#b-rel-medico").disabled = !(temPlano && r.dose_atualizada);
   $("#b-checkfilm").disabled = !(temPlano && E.resumo.plano.campos.length);
@@ -931,14 +961,18 @@ async function calcular() {
     campos: Array.from($("#o-fil-campos").selectedOptions).map(o => o.value) };
   const tec = $("#o-tecnica").value;
   const pl = E.resumo && E.resumo.plano;
+  E._reot = false;
   if (tec === "VMAT" && pl && pl.campos.length && pl.campos.every(c => c.arco_fim != null && c.n_pontos)) {
     // o plano já tem os arcos otimizados (ex.: plano aberto sem a dose): calcular a dose sem refazer a otimização
     let so = null;
     const pr = modal("Arcos já otimizados", `<p>Este plano já tem os arcos otimizados (${pl.campos.map(c => esc(c.nome) + ": " + c.n_pontos + " pontos de controle").join(", ")}).</p>
-      <div class="botoes"><button id="vm-so-dose" class="primario">Só calcular a dose</button><button id="vm-reotim">Otimizar de novo</button></div>
-      <p class="pequeno-txt">"Só calcular a dose" mantém os arcos e as UM relativas; "Otimizar de novo" refaz os arcos com os objetivos e as opções da tela.</p>`, { ok: "Cancelar", cancelar: false });
+      <div class="botoes"><button id="vm-reot" class="primario">Reotimizar (ajuste rápido)</button><button id="vm-reotim">Otimizar do zero</button><button id="vm-so-dose">Só calcular a dose</button></div>
+      <p class="pequeno-txt"><b>Reotimizar</b>: parte dos arcos que o plano já tem e só refaz as UM e 2 varreduras de refino com os objetivos e a heterogeneidade atuais — bem mais rápido, para ajustes num plano pronto.
+        <b>Otimizar do zero</b>: refaz tudo (fluência, arcos e refino) com as opções da tela. <b>Só calcular a dose</b>: mantém os arcos e as UM relativas.</p>`, { ok: "Cancelar", cancelar: false });
+    E._reot = false;
     $("#vm-so-dose").onclick = () => { so = true; $("#modal-ok").click(); };
     $("#vm-reotim").onclick = () => { so = false; $("#modal-ok").click(); };
+    $("#vm-reot").onclick = () => { so = false; E._reot = true; $("#modal-ok").click(); };
     await pr;
     if (so === null) return;
     if (so) {
@@ -960,7 +994,8 @@ async function calcular() {
           peso_nto: +$("#vm-nto").value, espacamento_cp: $("#vm-cp").value ? +$("#vm-cp").value : null,
           reducao: $("#vm-red").value === "1", heterogeneidade_pct: +$("#vm-het").value,
           aperto_queda: +$("#vm-het").value >= 20 ? 0.5 : 1.0,
-          tempo_entrega_s: +$("#vm-tempo").value || null, qualidade: $("#vm-qual").value } }
+          tempo_entrega_s: +$("#vm-tempo").value || null, qualidade: $("#vm-qual").value,
+          largura_min_mm: +$("#vm-larg").value || null, reotimizar: !!E._reot } }
       : { ...normalizacaoDoForm(), ...algoritmoDoForm(), imrt: { ...comum, niveis: +$("#im-niveis").value, um_min: +$("#im-ummin").value,
           area_min_cm2: +$("#im-area").value, peso_nto: +$("#im-nto").value, iteracoes: +$("#im-it").value,
           forma_segmentos: $("#im-forma").checked } };
@@ -1011,6 +1046,11 @@ async function calcular() {
 async function exportar() {
   const corpo = { modo_segmentos: $("#e-modo").value, pasta: $("#e-pasta").value.trim() || null, rtstruct: $("#e-rs").checked };
   if ($("#m-enviar").checked) corpo.enviar = { host: $("#m-host").value, porta: +$("#m-porta").value, ae_destino: $("#m-ae").value };
+  if (E.resumo.plano.estado !== "APROVADO") {
+    await modal("Exportar sem aprovar", `<p>O plano <b>${esc(E.resumo.plano.rotulo)}</b> ainda não foi aprovado.</p>
+      <p>O RTPLAN sai marcado como <b>não aprovado</b> (UNAPPROVED), sem revisor. Use para testes, QA ou para revisar em outro sistema; para tratar, aprove antes.</p>`, { ok: "Exportar sem aprovar" });
+    corpo.sem_aprovar = true;
+  }
   corpo.senha = await assinatura("exportar o plano");
   if ($("#e-imagens").checked) corpo.incluir_imagens = true;
   const r = await api("POST", `/api/${E.sid}/exportar`, corpo, "Exportando…");
@@ -1275,10 +1315,10 @@ function desenharCorte(vista) {
   const linha = (pts, fechar) => { g.beginPath(); pts.forEach(([a, b], k) => { const [x, y] = T.px(a, b); k ? g.lineTo(x, y) : g.moveTo(x, y); }); if (fechar) g.closePath(); g.stroke(); };
   if (sob && sob !== "carregando") {
     g.lineWidth = 1.4;
-    const solido = E.estVis && E.estVis.modo === "solido", alfa = solido ? 1 - E.estVis.transp / 100 : 0;
     for (const c of sob.contornos) {
       if (E.ocultas.has(c.nome)) continue;
-      if (solido && alfa > 0 && c.tipo !== "EXTERNAL" && c.nome !== "BODY") {   // preenchido (furos: par-ímpar)
+      const alfa = alfaEstrutura(c.nome, "corte", c.tipo === "EXTERNAL" || c.nome === "BODY");
+      if (alfa > 0) {   // preenchido (furos: par-ímpar)
         g.beginPath();
         for (const l of c.linhas) l.forEach(([a, b], k) => { const [x, y] = T.px(a, b); k ? g.lineTo(x, y) : g.moveTo(x, y); });
         g.fillStyle = `rgba(${c.cor},${alfa})`; g.fill("evenodd");
@@ -1452,10 +1492,10 @@ function desenharBev() {
   if (c.jaw_x) { g.strokeStyle = "#4db8ff"; g.setLineDash([6, 4]); for (const u of c.jaw_x) { const [x] = T.px(u, 0); g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke(); } g.setLineDash([]); }
   // projeções
   g.lineWidth = 1.6;
-  const solido = E.estVis && E.estVis.modo === "solido", alfa = solido ? 1 - E.estVis.transp / 100 : 0;
   for (const p of B.projecoes) {
     if (E.ocultas.has(p.nome)) continue;
-    if (solido && alfa > 0) {
+    const alfa = alfaEstrutura(p.nome, "bev", false);
+    if (alfa > 0) {
       g.beginPath();
       for (const l of p.linhas) l.forEach(([u, v], k) => { const [x, y] = T.px(u, v); k ? g.lineTo(x, y) : g.moveTo(x, y); });
       g.fillStyle = `rgba(${p.cor},${alfa})`; g.fill("evenodd");
@@ -1785,7 +1825,8 @@ function desenharContornoPreview(g, T) {
 const WL_PRESETS = [["Tecidos moles", 400, 40], ["Abdome / pelve", 350, 40], ["Mediastino", 350, 50], ["Pulmão", 1500, -600],
   ["Osso", 1800, 400], ["Cérebro", 80, 40], ["Cabeça e pescoço", 350, 60], ["Fígado", 160, 60], ["Mama / parede", 500, 20],
   ["Larga", 2000, 0]];
-const ABAS_E = { caso: "sec-caso", plano: "sec-plano", campos: "sec-campos", otim: "sec-calc", aprov: "sec-aprov" };
+const ABAS_E = { caso: "sec-caso", otim: "sec-calc" };
+const ABAS_DOCA = { plano: "presc", campos: "campos" };     // prescrição e feixes ficam no painel de baixo
 const COR_ABS = ["#00ffff", "#ff66ff", "#ffff66", "#7dff7d", "#ff9933", "#ffffff", "#a0a0ff"];
 const esc = (t) => String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const guardar = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* ok */ } };
@@ -1795,7 +1836,43 @@ function corAbs(v) {
   const l = (E.isoCfg.gy || []).slice().sort((a, b) => a - b), k = l.findIndex(x => Math.abs(x - v) < 1e-6);
   return COR_ABS[(k < 0 ? 0 : k) % COR_ABS.length];
 }
+// Preenchimento de uma estrutura: o que foi escolhido para ela (cortes e BEV separados) ou, sem escolha, o geral
+// da barra (Estr.: contorno/sólido). Devolve a opacidade do preenchimento (0 = só o contorno).
+function alfaEstrutura(nome, onde, corpo) {
+  const pe = (E.estVisPor || {})[nome], v = pe && pe[onde];
+  if (v && v.modo === "contorno") return 0;
+  if (v && v.modo === "solido") return 1 - v.transp / 100;
+  if (corpo) return 0;                                    // o corpo só é preenchido se pedido para ele
+  return E.estVis && E.estVis.modo === "solido" ? 1 - E.estVis.transp / 100 : 0;
+}
+async function visualEstrutura(nome) {
+  const pe = (E.estVisPor[nome] = E.estVisPor[nome] || {});
+  const bloco = (k, rot) => { const v = pe[k] || { modo: "", transp: E.estVis.transp };
+    return `<fieldset class="vis-est"><legend>${rot}</legend><div class="linha2">
+      <label>Desenho<select data-vis="${k}:modo"><option value="" ${!v.modo ? "selected" : ""}>geral (da barra)</option>
+        <option value="contorno" ${v.modo === "contorno" ? "selected" : ""}>contorno</option><option value="solido" ${v.modo === "solido" ? "selected" : ""}>sólido</option></select></label>
+      <label>Transparência <span data-vis-t="${k}">${v.transp}%</span><input type="range" min="0" max="95" step="5" value="${v.transp}" data-vis="${k}:transp"></label></div></fieldset>`; };
+  const pr = modal(`Visual de ${nome}`, bloco("corte", "Cortes (axial, coronal, sagital)") + bloco("bev", "BEV") +
+    `<p class="pequeno-txt">Vale só para esta estrutura e fica guardado neste computador. "geral" segue o seletor Estr. da barra.</p>`, { ok: "Fechar", cancelar: false });
+  $$("#modal-corpo [data-vis]").forEach(c => c.oninput = c.onchange = () => {
+    const [k, campo] = c.dataset.vis.split(":");
+    const v = (pe[k] = pe[k] || { modo: "", transp: E.estVis.transp });
+    if (campo === "modo") v.modo = c.value; else { v.transp = +c.value; $(`#modal-corpo [data-vis-t="${k}"]`).textContent = v.transp + "%"; if (!v.modo) { v.modo = "solido"; $(`#modal-corpo [data-vis="${k}:modo"]`).value = "solido"; } }
+    if (!v.modo) delete pe[k];
+    guardar("tps_est_vis_por", E.estVisPor); desenharTudo();
+  });
+  await pr;
+  if (!Object.keys(pe).length) { delete E.estVisPor[nome]; guardar("tps_est_vis_por", E.estVisPor); }
+  atualizar(E.resumo);
+}
+function abaDoca(id) { const b = $(`.doca-aba[data-doca=${id}]`); if (b) b.click(); }
+function gavetaAprov(abrir) {
+  const g = $("#gaveta-aprov"); g.classList.toggle("oculto", abrir === undefined ? !g.classList.contains("oculto") : !abrir);
+  if (!g.classList.contains("oculto") && E.sid && typeof carregarChecklist === "function") tentar(carregarChecklist);
+}
 function abaEsquerda(id) {
+  if (ABAS_DOCA[id]) return abaDoca(ABAS_DOCA[id]);
+  if (id === "aprov") return gavetaAprov(true);
   if (!ABAS_E[id]) id = "caso";
   $$(".aba-e").forEach(b => b.classList.toggle("ativa", b.dataset.abae === id));
   $$(".aba-e-p").forEach(p => p.classList.toggle("oculto", p.id !== ABAS_E[id]));
@@ -1817,10 +1894,12 @@ function ligarInterface() {
   });
   document.addEventListener("click", (ev) => { if (!ev.target.closest(".menu")) fechar(); });
   $$(".menu-l [data-acao]").forEach(b => b.onclick = () => { fechar(); tentar(() => acao(b.dataset.acao)); });
+  $$(".menu-l button:not([data-acao])").forEach(b => b.addEventListener("click", fechar));
   // barra de ferramentas
   $("#b-calc-topo").onclick = () => $("#b-calc").click();
   $("#b-aprovar-topo").onclick = () => $("#b-aprovar").click();
-  $("#b-exportar-topo").onclick = () => abaEsquerda("aprov");
+  $("#b-exportar-topo").onclick = () => gavetaAprov();
+  $("#gaveta-aprov-x").onclick = () => gavetaAprov(false);
   $("#b-plano-apagar").onclick = () => tentar(apagarPlanoAtual);
   $("#b-apagar-salvo").onclick = () => tentar(apagarPlanoSalvo);
   $("#b-ia-instalar").onclick = () => tentar(janelaIA);
@@ -1911,6 +1990,7 @@ async function acao(a) {
     case "pacientes": await janelaPacientes(); break;
     case "fechar-paciente": await fecharPaciente(); break;
     case "tarefas": await janelaTarefas(); break;
+    case "nova-janela": await novaJanela(); break;
     case "auto": await planoAutomatico(arg); break;
     case "automacao": await janelaAutomacao(); break;
     case "assistente": abaEsquerda("otim"); await assistente(); break;
@@ -2242,8 +2322,7 @@ function ligarLayout() {
   E.salvarLayout = salvar;
   $$(".doca-aba").forEach(b => b.onclick = () => {
     $$(".doca-aba").forEach(x => x.classList.toggle("ativa", x === b));
-    $("#doca-campos").classList.toggle("oculto", b.dataset.doca !== "campos");
-    $("#doca-avisos").classList.toggle("oculto", b.dataset.doca !== "avisos");
+    for (const k of ["campos", "presc", "avisos"]) $("#doca-" + k).classList.toggle("oculto", b.dataset.doca !== k);
     $("#doca").classList.remove("recolhida"); salvar();
   });
   $("#doca-min").onclick = () => { $("#doca").classList.toggle("recolhida"); salvar(); setTimeout(desenharTudo, 30); };
@@ -2522,10 +2601,10 @@ async function carregarTC(r, enviada) {
   await pr;
   if (escolha === "existente") {
     const cid = r.mesma_serie || (r.casos[0] || {}).id;
-    return abrirCaso(await api("POST", `/api/casos/${encodeURIComponent(cid)}/abrir`, {}, "Abrindo o paciente…"));
+    return abrirCaso(await api("POST", `/api/casos/${encodeURIComponent(cid)}/abrir`, { voxel_mm: voxelPadrao() }, "Abrindo o paciente…"));
   }
   if (escolha === "nova") return abrirCaso(await api("POST", "/api/caso/ct",
-    { pasta: r.pasta, registrar: true, confirmado: true, mover: !!enviada, exigir_rtstruct: !!enviada }, "Lendo CT e estruturas…"));
+    { pasta: r.pasta, registrar: true, confirmado: true, mover: !!enviada, exigir_rtstruct: !!enviada, voxel_mm: voxelPadrao() }, "Lendo CT e estruturas…"));
 }
 async function fecharPaciente() {
   if (!E.sid) return;
@@ -2555,7 +2634,7 @@ async function janelaPacientes() {
     $$("#modal-corpo tr[data-pac]").forEach(tr => tr.classList.toggle("oculto", !!q && !tr.dataset.pac.includes(q))); };
   $("#pac-nova").onclick = () => { fechar(); abaEsquerda("caso"); $(".aba[data-aba=ct]").click(); };
   $$("#modal-corpo [data-abrir-caso]").forEach(b => b.onclick = () => tentar(async () => {
-    const r = await api("POST", `/api/casos/${encodeURIComponent(b.dataset.abrirCaso)}/abrir`, {}, "Abrindo a TC…"); fechar(); await abrirCaso(r); }));
+    const r = await api("POST", `/api/casos/${encodeURIComponent(b.dataset.abrirCaso)}/abrir`, { voxel_mm: voxelPadrao() }, "Abrindo a TC…"); fechar(); await abrirCaso(r); }));
   $$("#modal-corpo [data-abrir-plano]").forEach(b => b.onclick = () => tentar(async () => {
     const r = await api("POST", `/api/casos/${encodeURIComponent(b.dataset.abrirPlano)}/abrir`, { plano: b.dataset.plano }, "Abrindo o plano…"); fechar(); await abrirCaso(r); }));
   $$("#modal-corpo [data-abrir-salvo]").forEach(b => b.onclick = () => tentar(async () => {
@@ -2915,6 +2994,7 @@ function ligarVisualizador() {
   $("#b-zoom-0").onclick = () => zoomZero();
   $("#t-feixes").onchange = () => desenharTudo();
   E.estVis = lerGuardado("tps_est_vis") || { modo: "contorno", transp: 60 };
+  E.estVisPor = lerGuardado("tps_est_vis_por") || {};
   $("#est-modo").value = E.estVis.modo; $("#est-transp").value = E.estVis.transp; $("#est-transp-t").textContent = E.estVis.transp + "%";
   $("#est-transp-l").classList.toggle("oculto", E.estVis.modo !== "solido");
   $("#est-modo").onchange = () => {

@@ -81,10 +81,16 @@ body.arrastando, body.arrastando * { user-select: none !important; }
 .menu-l hr { border: none; border-top: 1px solid var(--borda); margin: 4px 2px; }
 .menu-l kbd { color: var(--fraco); font-size: 11px; font-family: inherit; margin-left: 16px; }
 .menu-dica { font-size: 11px; color: var(--fraco); padding: 4px 10px; white-space: normal; max-width: 300px; }
-#ferramentas { display: flex; align-items: center; gap: 6px; padding: 4px 10px; background: #13171d;
-  border-bottom: 1px solid var(--borda); flex: none; flex-wrap: wrap; }
-#ferramentas > button { padding: 3px 8px; }
-#ferramentas { row-gap: 4px; }
+#ferramentas { background: #13171d; border-bottom: 1px solid var(--borda); flex: none; }
+.ferr-linha { display: flex; align-items: center; gap: 4px; row-gap: 3px; padding: 3px 10px; flex-wrap: wrap; }
+.ferr-vista { border-top: 1px solid #1c222a; background: #10141a; padding-top: 2px; padding-bottom: 2px; gap: 8px; }
+/* botões da barra: lisos (a borda aparece ao passar o mouse), agrupados pelos separadores */
+.ferr-linha > button, .ferr-linha > .menu > .menu-b { padding: 3px 9px; background: transparent; border-color: transparent; white-space: nowrap; }
+.ferr-linha > button:hover:not(:disabled), .ferr-linha > .menu > .menu-b:hover, .ferr-linha > .menu.aberto > .menu-b { background: var(--painel2); border-color: var(--borda); }
+.ferr-linha > button.primario { background: var(--acento2); border-color: var(--acento2); }
+.ferr-linha > button.primario:hover:not(:disabled) { background: var(--acento); border-color: var(--acento); }
+.ferr-linha > button.ativo { border-color: var(--acento); color: var(--acento); }
+.ferr-linha .menu-l { z-index: 60; }
 #ferramentas .sep { width: 1px; height: 20px; background: var(--borda); margin: 0 2px; }
 .ferr-l { display: flex; align-items: center; gap: 5px; margin: 0; font-size: 12px; color: var(--fraco); }
 .ferr-l select { width: auto; padding: 2px 4px; font-size: 12px; }
@@ -280,15 +286,15 @@ pre.log { background: #0a0d10; border: 1px solid var(--borda); border-radius: 4p
 
 /* telas pequenas (notebook, Windows com escala 125–150%) */
 @media (max-width: 1600px) {
-  #ferramentas { gap: 4px; padding: 3px 6px; }
-  #ferramentas > button { padding: 2px 6px; font-size: 12px; }
+  .ferr-linha { gap: 3px; padding: 2px 6px; }
+  .ferr-linha > button { padding: 2px 6px; font-size: 12px; }
   .ferr-l input[type=range] { width: 70px; }
   #wl-txt { display: none; }
   .ferr-gy input { width: 52px; }
 }
 @media (max-width: 1280px) {
-  #ferramentas { gap: 4px; padding: 3px 6px; }
-  #ferramentas > button { padding: 2px 6px; font-size: 12px; }
+  .ferr-linha { gap: 3px; padding: 2px 6px; }
+  .ferr-linha > button { padding: 2px 6px; font-size: 12px; }
   .ferr-l input[type=range] { width: 60px; }
   #wl-txt, .marca span { display: none; }
   .menu-b { padding: 4px 6px; }
@@ -403,3 +409,31 @@ button.ligado { background: var(--acento2); border-color: var(--acento2); color:
 #b-tarefas.feito { color: var(--ok); border-color: #2e6b45; }
 #modal-corpo h4 { margin: 10px 0 4px; }
 #modal-corpo pre { white-space: pre-wrap; max-height: 180px; overflow: auto; }
+
+/* 0.9.15: prescrição e feixes no painel de baixo, aprovação em gaveta, visual por estrutura */
+#doca { height: var(--doca, 250px); }
+#doca-campos:not(.oculto) { display: flex; overflow: hidden; }
+#doca-campos .doca-tabela { flex: 1 1 52%; min-width: 320px; overflow: auto; }
+#doca-campos .doca-div { flex: none; width: 5px; cursor: default; border-left: 1px solid var(--borda); }
+.doca-form { column-width: 250px; column-gap: 18px; column-fill: auto; height: 100%; overflow-x: auto; overflow-y: hidden;
+  padding: 8px 12px; box-sizing: border-box; font-size: 12px; }
+#doca-campos .doca-form { flex: 1 1 44%; min-width: 300px; column-width: 190px; column-gap: 14px; }
+#doca-campos .doca-tabela { flex-basis: 56%; }
+.doca-form > *, .doca-form fieldset > *, .doca-form details { break-inside: avoid; }
+.doca-form fieldset { display: contents; }
+.doca-form label, .doca-form .linha2, .doca-form .linha3, .doca-form .botoes, .doca-form .modelos, .doca-form details,
+.doca-form .caixa-import, .doca-form .pequeno-txt { margin-bottom: 6px; }
+.doca-form select[multiple] { max-height: 64px; }
+.doca-form .caixa-import { padding: 6px 8px; }
+#gaveta-aprov { position: fixed; top: 96px; right: 10px; bottom: 10px; width: min(460px, calc(100vw - 20px)); z-index: 40;
+  background: var(--painel); border: 1px solid var(--borda); border-radius: 8px; box-shadow: 0 10px 40px rgba(0,0,0,.55);
+  display: flex; flex-direction: column; }
+#gaveta-aprov.oculto { display: none; }
+.gaveta-topo { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--borda); }
+.gaveta-topo .espaco { flex: 1; }
+.gaveta-corpo { flex: 1; overflow: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+#lista-estruturas .cor { cursor: pointer; }
+#lista-estruturas .cor.com-visual { outline: 2px solid #fff; outline-offset: 1px; }
+.vis-est { border: 1px solid var(--borda); border-radius: 6px; margin: 0 0 8px; padding: 6px 10px; }
+#ocupado .ocupado-botoes { display: flex; gap: 8px; margin-top: 14px; }
+#ocupado { flex-direction: column; }

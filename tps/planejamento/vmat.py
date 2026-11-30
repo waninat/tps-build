@@ -1417,7 +1417,7 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
                   dinamico: bool = True, folga: float = 0.35,
                   reduzir: list | None = None, nucleo: np.ndarray | None = None, razao_alvo: float = 1.055,
                   fator_reducao: float | None = None,
-                  aperto_queda: float = 1.0, peso_faixa: float = 3.0, metodo: str = "colunas", iter_nivel: int = 60, progressivo: bool = False, polimentos: int = 0, peso_tecido: float = 1.0, jaw_y_segue: bool = False, jaw_x_segue: bool = True, entrega: str = "continua", fator_tempo: float = 2.0, partida: str = "auto", tempo_entrega_s: float | None = None, largura_min_mm: float | None = None, _so_sequenciar: bool = False, _diag: dict | None = None) -> ResultadoVMAT:
+                  aperto_queda: float = 1.0, peso_faixa: float = 3.0, metodo: str = "colunas", iter_nivel: int = 60, progressivo: bool = False, polimentos: int = 0, peso_tecido: float = 1.0, jaw_y_segue: bool = False, jaw_x_segue: bool = True, entrega: str = "continua", fator_tempo: float = 2.0, partida: str = "auto", tempo_entrega_s: float | None = None, largura_min_mm: float | None = None, reotimizar: bool = False, _so_sequenciar: bool = False, _diag: dict | None = None) -> ResultadoVMAT:
     """Otimiza os arcos do plano (campos com arco_fim/sentido). objetivos: imrt.Objetivo. evitar: [(nome, máscara,
     modo)]; flash_mm > 0 liga o auto-flash.
     reduzir: [(nome, máscara, peso)] — órgãos em que a dose é empurrada para o mais baixo possível (redução
@@ -1430,7 +1430,9 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
     partida = "janela": os arcos começam de uma janela deslizante por setor (como o sliding window) e são refinados
     com o motor; "colunas": começam da geração de colunas; "auto": janela com arcos de mesmo colimador, colunas
     com colimadores diferentes; "conformado" (modo simples): as lâminas começam conformadas ao alvo em todos os
-    pontos de controle e o refino só recorta e pesa — aberturas grandes (largura_min_mm), pouca UM, entrega rápida."""
+    pontos de controle e o refino só recorta e pesa — aberturas grandes (largura_min_mm), pouca UM, entrega rápida.
+    reotimizar=True: parte dos arcos que o plano já tem (mesmos pontos de controle) — pula a fluência e a geração dos
+    arcos e só refaz as UM e o refino com os objetivos atuais; bem mais rápido, para ajustes num plano pronto."""
     t0 = time.time()
     continua = entrega == "continua" and metodo == "colunas" and not progressivo
     plano._exigir_rascunho()
@@ -1442,6 +1444,11 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
     arcos_c = [c for c in principais if c.e_arco]
     if not arcos_c:
         raise ValueError("Crie os arcos antes de otimizar o VMAT")
+    # arcos já otimizados (para reotimizar em cima deles): pontos de controle e UM de cada um
+    base_pc = {c.nome: (copy.deepcopy(c.pontos_controle), float(c.mu or 0.0)) for c in arcos_c
+               if reotimizar and c.pontos_controle and (c.mu or 0) > 0}
+    if reotimizar and len(base_pc) != len(arcos_c):
+        raise ValueError("Reotimizar: o plano ainda não tem os arcos otimizados (use Otimizar)")
     if len(arcos_c) != len(principais):
         raise ValueError("VMAT: o plano só pode ter arcos (remova os campos estáticos)")
     alvos = [o for o in objetivos if o.tipo == "alvo"]
@@ -1692,12 +1699,21 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
                 g = g + (40.0 * ex / t_um_max) * gt
         return f + fs, g * livres
     bnds_F = [(0.0, None) if lv else (0.0, 0.0) for lv in livres]
-    F = I._minimizar_al(obj, F, bnds_F, custo, mod.dose, 4, 400, aviso)
-    etapas = {"fluencia": round(float(custo(mod.dose(F))[0]), 5)}
-    if t_um_max is not None:
-        etapas["tempo_um_fluencia_s"] = [round(tempo_um(F)[0], 1), round(t_um_max, 1)]
     i_alvo0 = partes[objetivos.index(a0)]
-    if auto and fator_reducao is not None:
+    if base_pc:
+        # reotimização: os arcos já existem; a fluência não é refeita e o fator da redução parte do que o plano tinha
+        etapas = {"reotimizado": True}
+        if auto:
+            custo.fator_reducao = float(fator_reducao) if fator_reducao is not None else FATOR_MIN
+            etapas["reducao"] = {"fator": custo.fator_reducao, "reaproveitado": True}
+    else:
+        F = I._minimizar_al(obj, F, bnds_F, custo, mod.dose, 4, 400, aviso)
+        etapas = {"fluencia": round(float(custo(mod.dose(F))[0]), 5)}
+        if t_um_max is not None:
+            etapas["tempo_um_fluencia_s"] = [round(tempo_um(F)[0], 1), round(t_um_max, 1)]
+    if base_pc:
+        pass
+    elif auto and fator_reducao is not None:
         custo.fator_reducao = float(fator_reducao)
         F = I._minimizar_al(obj, F, bnds_F, custo, mod.dose, 3, 250)
         etapas["reducao"] = {"fator": float(fator_reducao), "fixo": True}
@@ -1809,7 +1825,20 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
         etapas["entrega"] = {"modo": agr, "partida": partida, "percurso_por_intervalo_mm": round(perc_cp[0], 1),
                              "tempo_alvo_s": [round(float(t_.sum()), 1) for t_ in t_alvo]}
         passo_cg = 3 if progressivo else 6
-        if janela:
+        if base_pc:
+            aviso("Reotimizando a partir dos arcos do plano…")
+            Acp, Bcp, w = [], [], np.zeros(sum(len(a_["dtheta"]) for a_ in arcos))
+            for k_, arco in enumerate(arcos):
+                pcs, mu_ = base_pc[arco["campo"].nome]
+                if len(pcs) != len(arco["angs"]):
+                    raise ValueError(f"Reotimizar: {arco['campo'].nome} tem {len(pcs)} pontos de controle e as opções "
+                                     f"atuais pedem {len(arco['angs'])} (mesmo espaçamento do plano, ou use Otimizar)")
+                Acp.append(np.array([p_["mlc_a"] for p_ in pcs], float))
+                Bcp.append(np.array([p_["mlc_b"] for p_ in pcs], float))
+                w[np.asarray(arco["ofs_w"])] = np.diff([float(p_["mw"]) for p_ in pcs]) * mu_
+            f_cg, chaves0 = float("nan"), [list(range(A_.shape[0])) for A_ in Acp]
+            janela = True                               # não refaz a geração de colunas
+        elif janela:
             # partida por janela deslizante: a fluência de cada setor é varrida pelas lâminas dentro do setor, na
             # velocidade que cabe no tempo do arco (janela mais estreita e mais UM quando o setor é largo)
             # arcos com o mesmo colimador passam pelos mesmos gantries: cada um varre uma parte da largura do campo

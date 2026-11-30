@@ -16,6 +16,7 @@
       <button data-acao="abrir-plano">Abrir plano salvo…</button>
       <button data-acao="casos">Casos recebidos (automação)…</button>
       <button data-acao="tarefas">Tarefas em segundo plano…</button>
+      <button data-acao="nova-janela">Nova janela (outro paciente)</button>
       <button data-acao="salvar" data-precisa="plano">Salvar <kbd>Ctrl+S</kbd></button>
       <hr><button data-acao="apagar-plano" data-precisa="plano">Apagar o plano atual…</button>
       <button data-acao="apagar-salvos">Apagar planos salvos…</button>
@@ -66,9 +67,11 @@
   <button id="dmax-topo" class="oculto" title="dose máxima do plano (no corpo) — clique para ir até o ponto"></button>
   <div id="planos-sessao" class="oculto" title="planos desta TC (cada um com seus campos, dose e aprovação)">
     <select id="plano-sel"></select>
+    <span class="oculto">
     <button id="b-plano-copiar" class="pequeno" title="cria uma cópia do plano atual (rascunho) para testar alternativas">Copiar</button>
     <button id="b-plano-rem" class="pequeno" title="tira o plano desta sessão (o arquivo salvo continua)">Remover</button>
     <button id="b-plano-apagar" class="pequeno perigo" title="apaga o plano: sai da sessão e o arquivo salvo vai para a lixeira (pede a senha)">Apagar…</button>
+    </span>
   </div>
   <div class="espaco"></div>
   <span class="nao-clinico" title="Em desenvolvimento — não usar em paciente">não clínico</span>
@@ -76,6 +79,7 @@
   <button id="b-sair" class="pequeno">Sair</button>
 </header>
 <div id="ferramentas">
+ <div class="ferr-linha ferr-acoes">
   <button id="b-pacientes" title="todos os pacientes do sistema, com as TCs e os planos de cada um">👥 Pacientes</button>
   <button id="b-fechar-pac" disabled title="fecha o paciente aberto (o que foi salvo continua salvo)">✕ Fechar</button>
   <span class="sep"></span>
@@ -86,15 +90,18 @@
   <button id="b-auto-vmat" disabled title="plano VMAT automático neste paciente, sem depender da aprovação das estruturas: arco, objetivos do sítio e até 3 tentativas">⚙ VMAT auto</button>
   <span class="sep"></span>
   <button id="b-aprovar-est-topo" disabled title="médico/físico aprova as estruturas (alvos com a prescrição no nome, ex.: PTVPelve45@25) — gatilho do plano automático">✔ Estruturas</button>
-  <button id="b-aprovar-topo" disabled title="aprovar o plano (pede a senha)">✔ Plano</button>
-  <button id="b-exportar-topo" disabled title="aprovação e exportação">⇪ Exportar</button>
+  <button id="b-aprovar-topo" class="oculto" disabled>✔ Plano</button>
+  <button id="b-exportar-topo" disabled title="checklist, QA de paciente, aprovação e exportação DICOM">☑ Aprovar e exportar</button>
   <span class="sep"></span>
-  <button id="b-relatorio" disabled>Relatório</button>
-  <button id="b-rel-medico" disabled title="1–2 páginas para o médico aprovar: imagens com isodoses, DVH, órgãos de risco e pontos de atenção">Para o médico</button>
+  <div class="menu"><button class="menu-b" title="relatório do plano, relatório para o médico e check film">📄 Relatórios ▾</button><div class="menu-l">
+  <button id="b-relatorio" disabled>Relatório do plano (PDF)</button>
+  <button id="b-rel-medico" disabled title="1–2 páginas para o médico aprovar: imagens com isodoses, DVH, órgãos de risco e pontos de atenção">Relatório para o médico</button>
   <button id="b-checkfilm" disabled title="DRR de cada campo com MLC e escala, para comparar com o filme de verificação">Check film</button>
+  </div></div>
   <button id="b-tarefas" title="contornos e planos automáticos que rodam em segundo plano: ver o andamento e cancelar">⏳ Tarefas</button>
   <button id="b-auditoria" class="oculto" title="Trilha de auditoria e usuários">Auditoria</button>
-  <span class="sep"></span>
+ </div>
+ <div class="ferr-linha ferr-vista">
   <label class="ferr-l" title="janela/nível do CT em todas as vistas">CT<select id="wl-preset"></select></label>
   <label class="ferr-l" title="contraste = largura da janela (HU)">◐<input type="range" id="wl-janela" min="20" max="4000" step="10"></label>
   <label class="ferr-l" title="brilho = centro da janela (HU), invertido: para a direita fica mais claro">☀<input type="range" id="wl-brilho" min="-1200" max="1200" step="5"></label>
@@ -115,16 +122,14 @@
   <select id="fonte-dose" class="oculto" title="dose mostrada nas imagens e no DVH">
     <option value="plano">plano atual</option><option value="soma">soma de planos</option><option value="dif">diferença B − A</option>
   </select>
+ </div>
 </div>
 
 <main>
 <aside id="esquerda">
   <nav class="abas-esq">
     <button class="aba-e ativa" data-abae="caso" title="paciente: CT, fantoma ou plano salvo">Paciente</button>
-    <button class="aba-e" data-abae="plano" title="máquina, prescrição e normalização">Prescrição</button>
-    <button class="aba-e" data-abae="campos" title="campos, arcos, bolus e setup">Feixes</button>
     <button class="aba-e" data-abae="otim" title="técnica, objetivos e parâmetros da otimização">Otimização</button>
-    <button class="aba-e" data-abae="aprov" title="checklist, QA, aprovação e exportação">Aprovação</button>
   </nav>
   <div class="painel-esq">
   <section class="aba-e-p" id="sec-caso">
@@ -137,6 +142,7 @@
       <button id="b-pacientes-aba" class="pequeno" title="todos os pacientes do sistema, com as TCs e os planos de cada um">👥 Pacientes do sistema…</button>
       <label>Pasta com CT e RTSTRUCT (neste computador)
         <span class="linha-inline"><input id="ct-pasta" placeholder="C:\Exportados\Paciente123"><button class="pequeno so-janela oculto" data-pasta="ct-pasta" title="procurar a pasta">📁</button></span></label>
+      <label title="tamanho do voxel da grade de dose: menor = mais detalhe e cálculo mais lento (2 mm leva ~3× o tempo de 3 mm; 4 mm, menos da metade). Vale para as TCs abertas a partir de agora; fica guardado neste computador">Grade de cálculo<select id="ct-voxel"><option value="2">2 mm (lento)</option><option value="2.5">2,5 mm</option><option value="3" selected>3 mm (padrão)</option><option value="4">4 mm (rápido)</option><option value="5">5 mm (rascunho)</option></select></label>
       <button id="b-ct" class="primario">Carregar pasta</button>
       <label class="arquivo">ou escolher a pasta…
         <input id="ct-upload" type="file" webkitdirectory multiple></label>
@@ -160,151 +166,6 @@
       <div class="botoes"><button id="b-abrir" class="primario">Abrir</button>
         <button id="b-apagar-salvo" class="perigo" title="apaga o plano salvo escolhido (vai para a lixeira; pede a senha)">Apagar…</button></div>
     </div>
-  </section>
-  <section class="aba-e-p oculto" id="sec-plano">
-    <label>Máquina <select id="maquina"></select></label>
-    <div class="linha3">
-      <label>Rótulo<span class="linha-inline"><input id="p-rotulo" value="PLANO1" maxlength="16"><button id="b-renomear" class="pequeno" disabled title="renomeia o plano atual">✎</button></span></label>
-      <label>Dose (Gy)<input id="p-dose" type="number" value="50" step="0.1"></label>
-      <label>Frações<input id="p-fx" type="number" value="25"></label>
-    </div>
-    <label>Alvo <select id="p-alvo"></select></label>
-    <label>Normalização
-      <select id="p-metodo">
-        <option value="media_alvo">Média do alvo = 100%</option>
-        <option value="isocentro">Isocentro = 100%</option>
-        <option value="ponto">Ponto (x, y, z)</option>
-        <option value="maximo">Máximo do plano = 100%</option>
-        <option value="cobertura">Cobertura: x% do alvo recebe y% da dose</option>
-        <option value="um_fixas">UM fixas (plano importado)</option>
-      </select></label>
-    <div class="linha2" id="p-cob-linha">
-      <label>Volume do alvo (%)<input id="p-cobv" type="number" value="95" min="1" max="100" step="0.5"></label>
-      <label>recebe (% da prescrição)<input id="p-cobd" type="number" value="100" min="50" max="120" step="0.5"></label>
-    </div>
-    <label id="p-iso-linha" title="prescrever na isodose de x%: 100 = a normalização vale a prescrição; 95 = a prescrição fica na curva de 95% (o ponto de normalização recebe 105,3%)">
-      Prescrever na isodose de (%)<input id="p-isopct" type="number" value="100" min="50" max="120" step="0.5"></label>
-    <div class="linha3" id="p-ponto-linha">
-      <label>x<input id="p-px" type="number" value="0"></label>
-      <label>y<input id="p-py" type="number" value="0"></label>
-      <label>z<input id="p-pz" type="number" value="0"></label>
-    </div>
-    <button id="b-plano" class="primario" disabled>Criar plano</button>
-    <div class="caixa-import" id="caixa-modelo">
-      <div class="pequeno-txt"><b>Plano a partir de modelo</b> — campos, filtro e normalização do sítio, prontos para revisar
-        (usa o rótulo, a dose e as frações acima; vazio = as do modelo).</div>
-      <div class="linha-inline"><select id="mod-sel"></select><button id="b-modelo" class="pequeno" disabled>Criar</button></div>
-      <div id="mod-desc" class="pequeno-txt"></div>
-    </div>
-    <div class="pequeno-txt">Para outro plano na mesma TC, troque o rótulo e clique em <b>Novo plano</b>; o plano atual continua na sessão (seletor no topo).</div>
-    <div id="planos-dicom" class="oculto caixa-import">
-      <div class="pequeno-txt"><b>Planos DICOM nesta pasta</b> — importe para editar/recalcular no TPS (a dose
-        do outro sistema fica para comparação), ou crie um plano novo acima.</div>
-      <ul id="lista-planos-dicom"></ul>
-    </div>
-    <details class="sub" id="sec-iso" open><summary>Isocentro</summary>
-      <div class="isocentro">Atual (mm): <span id="iso-txt">—</span>
-        <button id="b-iso" class="pequeno" title="Usar a posição da cruz (3 vistas)" disabled>usar cruz</button>
-        <button id="b-iso-ir" class="pequeno" title="ir para o isocentro nas 3 vistas">⌖</button></div>
-      <div class="linha-inline"><label>Centro de<select id="iso-est"></select></label>
-        <button id="b-iso-est" class="pequeno" disabled title="centroide da estrutura escolhida">usar</button></div>
-      <div class="linha3"><label>x (mm)<input id="iso-x" type="number" step="0.5"></label>
-        <label>y (mm)<input id="iso-y" type="number" step="0.5"></label><label>z (mm)<input id="iso-z" type="number" step="0.5"></label></div>
-      <div class="linha-inline"><label title="arredonda cada coordenada (ex.: 5 mm), útil para marcar na pele">arredondar a (mm)<input id="iso-arr" type="number" value="0" min="0" max="10" step="0.5" style="width:4em"></label>
-        <button id="b-iso-xyz" class="pequeno" disabled>usar x, y, z</button></div>
-      <div class="pequeno-txt">Campos conformados são refeitos no novo isocentro; recalcule a dose.</div>
-    </details>
-    <details class="sub" id="sec-ref"><summary>Referência (marcas / BB) e deslocamentos</summary>
-      <div class="pequeno-txt">Zero da TC no posicionamento: a cruz das marcas de pele (BBs). Os deslocamentos até o isocentro vão para o relatório.</div>
-      <div class="botoes"><button id="b-ref-cruz" class="pequeno" disabled title="a referência é a posição da cruz">referência = cruz</button>
-        <button id="b-ref-auto" class="pequeno" disabled title="procura os marcadores radiopacos na pele e usa o centro deles">achar marcadores</button>
-        <button id="b-ref-ir" class="pequeno" disabled>⌖</button>
-        <button id="b-ref-rem" class="pequeno" disabled>remover</button></div>
-      <div id="desloc-txt" class="pequeno-txt"></div>
-    </details>
-  </section>
-  <section class="aba-e-p oculto" id="sec-campos">
-    <div class="modelos">
-      <span>Arranjos:</span>
-      <button class="pequeno" data-arranjo="appa">AP/PA</button>
-      <button class="pequeno" data-arranjo="lat">Laterais</button>
-      <button class="pequeno" data-arranjo="caixa">Caixa 4</button>
-      <button class="pequeno" data-arranjo="tres">3 campos</button>
-    </div>
-    <div class="pequeno-txt dica-doca">Os campos (G, C, M, mandíbulas, peso, UM, SSD…) ficam no painel <b>Campos</b> embaixo das imagens: clique num campo para editá-lo aqui.</div>
-    <details class="sub" id="sec-bolus"><summary>Bolus</summary>
-      <div class="linha2">
-        <label>Espessura (mm)<input id="bo-esp" type="number" value="5" min="2" max="30"></label>
-        <label>Campos<select id="bo-campos" multiple size="2"></select></label>
-      </div>
-      <button id="b-bolus" class="pequeno">Criar bolus nos campos</button>
-      <ul id="lista-bolus" class="pequeno-txt"></ul>
-    </details>
-    <details class="sub" id="sec-setup"><summary>Campos de localização (setup)</summary>
-      <div class="pequeno-txt">Sem dose e sem UM; vão no RTPLAN como SETUP (imagem portal/kV no Mosaiq) e no check film.</div>
-      <div class="linha3">
-        <label>Nome<input id="s-nome" placeholder="auto" maxlength="16"></label>
-        <label>Gantry<input id="s-gantry" type="number" value="0"></label>
-        <label>Mesa<input id="s-mesa" type="number" value="0"></label>
-      </div>
-      <div class="linha2">
-        <label>X (cm)<input id="s-x" type="number" value="20" step="1" min="2" max="40"></label>
-        <label>Y (cm)<input id="s-y" type="number" value="20" step="1" min="2" max="40"></label>
-      </div>
-      <div class="botoes">
-        <button id="b-setup" class="pequeno">Adicionar</button>
-        <button id="b-setup-ap-lat" class="pequeno" title="AP (0°) e lateral (90° ou 270°)">AP + LAT</button>
-        <button id="b-setup-ortog" class="pequeno" title="0°, 90°, 180° e 270°">4 ortogonais</button>
-      </div>
-      <ul id="lista-setup" class="pequeno-txt"></ul>
-    </details>
-    <fieldset id="form-campo" disabled>
-      <div class="linha3">
-        <label>Nome<input id="c-nome" maxlength="16"></label>
-        <label>Gantry<input id="c-gantry" type="number" value="0"></label>
-        <label>Colimador<input id="c-col" type="number" value="0"></label>
-      </div>
-      <div class="linha3">
-        <label>Mesa<input id="c-mesa" type="number" value="0"></label>
-        <label>Peso<input id="c-peso" type="number" value="1" step="0.05"></label>
-        <label>Modo<select id="c-modo"><option value="conformado">Conformado</option><option value="retangular">Retangular</option></select></label>
-      </div>
-      <div id="c-conformado">
-        <label>Conformar a <select id="c-alvo"></select></label>
-        <div class="linha4">
-          <label>X1<input id="c-x1m" type="number" value="7"></label>
-          <label>X2<input id="c-x2m" type="number" value="7"></label>
-          <label>Y1<input id="c-y1m" type="number" value="7"></label>
-          <label>Y2<input id="c-y2m" type="number" value="7"></label>
-        </div>
-        <label>Ponto de encontro lâmina–contorno
-          <select id="c-encontro">
-            <option value="fora">Fora (cobre todo o alvo)</option>
-            <option value="area">Área 50% (menor erro)</option>
-            <option value="meio">Meio da lâmina</option>
-            <option value="dentro">Dentro (não expõe tecido)</option>
-          </select></label>
-        <label>Proteger (blindagem)<select id="c-blind" multiple size="3"></select></label>
-        <div class="linha2">
-          <label>Margem da blindagem (mm)<input id="c-blind-m" type="number" value="3"></label>
-          <label class="check"><input id="c-otcol" type="checkbox"> otimizar colimador</label>
-        </div>
-      </div>
-      <div id="c-retangular" class="oculto">
-        <div class="linha4">
-          <label>X1 (cm)<input id="c-x1" type="number" value="5" step="0.5"></label>
-          <label>X2 (cm)<input id="c-x2" type="number" value="5" step="0.5"></label>
-          <label>Y1 (cm)<input id="c-y1" type="number" value="5" step="0.5"></label>
-          <label>Y2 (cm)<input id="c-y2" type="number" value="5" step="0.5"></label>
-        </div>
-      </div>
-      <div class="botoes">
-        <button id="b-campo" class="primario">Adicionar campo</button>
-        <button id="b-campo-todos" title="aplica alvo, margens, ponto de encontro, blindagens e otimização do colimador deste formulário a TODOS os campos (cada um mantém gantry, mesa e peso)">Aplicar a todos</button>
-        <button id="b-campo-novo">Novo</button>
-        <button id="b-campo-rem" class="perigo">Remover</button>
-      </div>
-    </fieldset>
   </section>
   <section class="aba-e-p oculto" id="sec-calc">
     <label>Técnica
@@ -396,6 +257,7 @@
         <label title="tempo total de feixe dos arcos: as lâminas andam e a dose sai o tempo todo; o percurso das lâminas e a UM de cada intervalo cabem nesse tempo. Mais tempo = mais modulação. Com 1 arco o plano parte de uma janela deslizante (recomendado)">Tempo de entrega<select id="vm-tempo"><option value="0" selected>automático (pelo método)</option><option value="180">3 min</option><option value="240">4 min</option><option value="300">5 min</option><option value="360">6 min</option><option value="480">8 min</option></select></label>
         <label title="quanto a dose pode variar dentro do alvo (D2% ÷ D98%): menor = alvo mais homogêneo e órgãos com mais dose; SBRT/SRS aceitam 20–30%">Heterogeneidade do alvo<select id="vm-het"><option value="5">5%</option><option value="7.5">7,5%</option><option value="10" selected>10%</option><option value="15">15%</option><option value="20">20% (SBRT)</option><option value="30">30% (SRS)</option></select></label>
         <label title="entre pontos de controle; menor = mais níveis de modulação (cálculo um pouco mais lento)">PC a cada<select id="vm-cp"><option value="">máquina</option><option value="2">2°</option><option value="3">3°</option><option value="4">4°</option></select></label>
+        <label title="largura mínima de cada abertura das lâminas: maior = plano mais simples e robusto, com menos modulação; padrão: 10 mm (15 mm no método simples)">Abertura mínima<select id="vm-larg"><option value="" selected>padrão</option><option value="10">10 mm</option><option value="15">15 mm</option><option value="20">20 mm</option><option value="30">30 mm</option></select></label>
         <label>Tecido normal<select id="vm-nto"><option value="0">não</option><option value="0.5">leve</option><option value="1" selected>normal</option><option value="3">forte</option></select></label>
       </div>
       <div class="linha3 so-imrt">
@@ -455,47 +317,11 @@
     </div>
 
   </section>
-  <section class="aba-e-p oculto" id="sec-aprov">
-    <div id="checklist" class="checklist"></div>
-    <button id="b-cq-calc" class="pequeno" title="métricas de complexidade e os critérios da clínica para CQ só por cálculo independente">Complexidade e CQ por cálculo…</button>
-    <details class="sub" id="sec-qa"><summary>QA de paciente (plano de verificação)</summary>
-      <div class="pequeno-txt">Os campos de uma fração recalculados no fantoma de água: RTPLAN para entregar,
-        RTDOSE para o software do detector e o plano coronal no isocentro (CSV) para filme/gama.</div>
-      <div class="linha3">
-        <label>Fantoma<select id="qa-fan"><option value="cubo30">cubo 30 cm</option><option value="placas30x30x20">placas 30×30×20</option><option value="cilindro30">cilindro Ø30</option></select></label>
-        <label>Ângulos<select id="qa-modo"><option value="real">do plano</option><option value="gantry0">todos em 0°</option></select></label>
-        <label>Prof. iso (mm)<input id="qa-prof" placeholder="centro"></label>
-      </div>
-      <button id="b-qa" class="pequeno" disabled>Gerar QA</button>
-      <div id="qa-res" class="pequeno-txt"></div>
-    </details>
-    <div class="pequeno-txt">Aprovar, desaprovar e exportar pedem a sua senha (assinatura).</div>
-    <div class="botoes">
-      <button id="b-aprovar" class="primario" disabled>Aprovar</button>
-      <button id="b-desaprovar" disabled>Desaprovar…</button>
-    </div>
-    <label>Campos com segmentos exportados como
-      <select id="e-modo"><option value="step_and_shoot" selected>step-and-shoot num campo (como o Monaco)</option>
-        <option value="campos_separados">um campo por segmento</option></select></label>
-    <label class="check"><input type="checkbox" id="e-rs" checked> exportar também as estruturas (RTSTRUCT)</label>
-    <label>Pasta de destino (vazio = pasta do TPS)<span class="linha-inline"><input id="e-pasta"><button class="pequeno so-janela oculto" data-pasta="e-pasta" title="procurar a pasta">📁</button></span></label>
-    <details class="sub"><summary>Enviar ao Mosaiq (DICOM)</summary>
-      <div class="linha3">
-        <label>Host/IP<input id="m-host"></label>
-        <label>Porta<input id="m-porta" type="number" value="104"></label>
-        <label>AE destino<input id="m-ae" value="MOSAIQ"></label>
-      </div>
-      <label class="check"><input id="m-enviar" type="checkbox"> enviar ao exportar</label>
-    </details>
-    <label class="check"><input id="e-imagens" type="checkbox"> incluir CT e RTSTRUCT (sempre no plano 2D)</label>
-    <button id="b-exportar" class="primario" disabled>Exportar RTPLAN</button>
-    <div id="exportados"></div>
-  </section>
   </div>
   <div id="rodape-esq">
     <div class="linha3" title="algoritmo da dose final: o VMAT usa Monte Carlo por padrão; as otimizações iteram com o collapsed cone">
-      <label>Dose final<select id="o-alg"><option value="">automático (VMAT: MC)</option><option value="CCC">collapsed cone</option><option value="MC">Monte Carlo</option></select></label>
-      <label title="incerteza estatística (1σ) do plano nos voxels acima de 50% da dose máxima">Incerteza MC<select id="o-mc-inc"><option value="0.5">0,5%</option><option value="1" selected>1%</option><option value="2">2%</option><option value="3">3%</option></select></label>
+      <label>Dose final<select id="o-alg"><option value="">collapsed cone (padrão)</option><option value="MC">Monte Carlo (mais lento)</option></select></label>
+      <label title="incerteza estatística (1σ) do plano nos voxels acima de 50% da dose máxima">Incerteza MC<select id="o-mc-inc"><option value="0.5">0,5%</option><option value="1">1%</option><option value="2" selected>2%</option><option value="3">3%</option></select></label>
       <label class="check" title="padrão: dose no meio (como o Monaco); marcado: dose na água (razão de poderes de freamento por material)"><input type="checkbox" id="o-mc-agua">Dose na água</label>
     </div>
     <button id="b-calc" class="primario grande" disabled>Calcular dose</button>
@@ -547,18 +373,168 @@
 <div class="divisor dh" data-div="doca" title="arraste para mudar a altura do painel de campos"></div>
 <section id="doca">
   <div class="doca-topo">
-    <button class="doca-aba ativa" data-doca="campos">Campos</button>
+    <button class="doca-aba ativa" data-doca="campos" title="tabela dos campos e, ao lado, o editor de feixes (arranjos, campo, bolus, setup)">Campos e feixes</button>
+    <button class="doca-aba" data-doca="presc" title="máquina, prescrição, normalização, isocentro e referência">Prescrição</button>
     <button class="doca-aba" data-doca="avisos">Avisos <span id="doca-n-avisos" class="pequeno-txt"></span></button>
     <span id="doca-resumo" class="pequeno-txt"></span>
     <span class="espaco"></span>
     <button id="doca-min" class="pequeno" title="recolher/expandir">▾</button>
   </div>
   <div class="doca-corpo" id="doca-campos">
+    <div class="doca-tabela">
     <table id="tab-campos-doca" class="tab-doca"><thead><tr>
       <th>Campo</th><th>Tipo</th><th>MV</th><th>Gantry</th><th>Col.</th><th>Mesa</th>
       <th title="mandíbula X1 (mm no isocentro)">X1</th><th title="mandíbula X2">X2</th><th title="mandíbula Y1">Y1</th><th title="mandíbula Y2">Y2</th>
       <th>Peso</th><th>UM</th><th title="distância fonte–pele no eixo">SSD</th><th title="segmentos (estático) ou pontos de controle (arco)">Seg.</th>
       <th>Alvo / margem</th><th>Blindagens</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="divisor dv doca-div" title="editor de feixes"></div>
+<div id="sec-campos" class="doca-form">
+    <div class="modelos">
+      <span>Arranjos:</span>
+      <button class="pequeno" data-arranjo="appa">AP/PA</button>
+      <button class="pequeno" data-arranjo="lat">Laterais</button>
+      <button class="pequeno" data-arranjo="caixa">Caixa 4</button>
+      <button class="pequeno" data-arranjo="tres">3 campos</button>
+    </div>
+    <details class="sub" id="sec-bolus"><summary>Bolus</summary>
+      <div class="linha2">
+        <label>Espessura (mm)<input id="bo-esp" type="number" value="5" min="2" max="30"></label>
+        <label>Campos<select id="bo-campos" multiple size="2"></select></label>
+      </div>
+      <button id="b-bolus" class="pequeno">Criar bolus nos campos</button>
+      <ul id="lista-bolus" class="pequeno-txt"></ul>
+    </details>
+    <details class="sub" id="sec-setup"><summary>Campos de localização (setup)</summary>
+      <div class="pequeno-txt">Sem dose e sem UM; vão no RTPLAN como SETUP (imagem portal/kV no Mosaiq) e no check film.</div>
+      <div class="linha3">
+        <label>Nome<input id="s-nome" placeholder="auto" maxlength="16"></label>
+        <label>Gantry<input id="s-gantry" type="number" value="0"></label>
+        <label>Mesa<input id="s-mesa" type="number" value="0"></label>
+      </div>
+      <div class="linha2">
+        <label>X (cm)<input id="s-x" type="number" value="20" step="1" min="2" max="40"></label>
+        <label>Y (cm)<input id="s-y" type="number" value="20" step="1" min="2" max="40"></label>
+      </div>
+      <div class="botoes">
+        <button id="b-setup" class="pequeno">Adicionar</button>
+        <button id="b-setup-ap-lat" class="pequeno" title="AP (0°) e lateral (90° ou 270°)">AP + LAT</button>
+        <button id="b-setup-ortog" class="pequeno" title="0°, 90°, 180° e 270°">4 ortogonais</button>
+      </div>
+      <ul id="lista-setup" class="pequeno-txt"></ul>
+    </details>
+    <fieldset id="form-campo" disabled>
+      <div class="linha3">
+        <label>Nome<input id="c-nome" maxlength="16"></label>
+        <label>Gantry<input id="c-gantry" type="number" value="0"></label>
+        <label>Colimador<input id="c-col" type="number" value="0"></label>
+      </div>
+      <div class="linha3">
+        <label>Mesa<input id="c-mesa" type="number" value="0"></label>
+        <label>Peso<input id="c-peso" type="number" value="1" step="0.05"></label>
+        <label>Modo<select id="c-modo"><option value="conformado">Conformado</option><option value="retangular">Retangular</option></select></label>
+      </div>
+      <div id="c-conformado">
+        <label>Conformar a <select id="c-alvo"></select></label>
+        <div class="linha4">
+          <label>X1<input id="c-x1m" type="number" value="7"></label>
+          <label>X2<input id="c-x2m" type="number" value="7"></label>
+          <label>Y1<input id="c-y1m" type="number" value="7"></label>
+          <label>Y2<input id="c-y2m" type="number" value="7"></label>
+        </div>
+        <label>Ponto de encontro lâmina–contorno
+          <select id="c-encontro">
+            <option value="fora">Fora (cobre todo o alvo)</option>
+            <option value="area">Área 50% (menor erro)</option>
+            <option value="meio">Meio da lâmina</option>
+            <option value="dentro">Dentro (não expõe tecido)</option>
+          </select></label>
+        <label>Proteger (blindagem)<select id="c-blind" multiple size="3"></select></label>
+        <div class="linha2">
+          <label>Margem da blindagem (mm)<input id="c-blind-m" type="number" value="3"></label>
+          <label class="check"><input id="c-otcol" type="checkbox"> otimizar colimador</label>
+        </div>
+      </div>
+      <div id="c-retangular" class="oculto">
+        <div class="linha4">
+          <label>X1 (cm)<input id="c-x1" type="number" value="5" step="0.5"></label>
+          <label>X2 (cm)<input id="c-x2" type="number" value="5" step="0.5"></label>
+          <label>Y1 (cm)<input id="c-y1" type="number" value="5" step="0.5"></label>
+          <label>Y2 (cm)<input id="c-y2" type="number" value="5" step="0.5"></label>
+        </div>
+      </div>
+      <div class="botoes">
+        <button id="b-campo" class="primario">Adicionar campo</button>
+        <button id="b-campo-todos" title="aplica alvo, margens, ponto de encontro, blindagens e otimização do colimador deste formulário a TODOS os campos (cada um mantém gantry, mesa e peso)">Aplicar a todos</button>
+        <button id="b-campo-novo">Novo</button>
+        <button id="b-campo-rem" class="perigo">Remover</button>
+      </div>
+    </fieldset>
+  </div>
+  </div>
+  <div class="doca-corpo oculto" id="doca-presc">
+<div id="sec-plano" class="doca-form">
+    <label>Máquina <select id="maquina"></select></label>
+    <div class="linha3">
+      <label>Rótulo<span class="linha-inline"><input id="p-rotulo" value="PLANO1" maxlength="16"><button id="b-renomear" class="pequeno" disabled title="renomeia o plano atual">✎</button></span></label>
+      <label>Dose (Gy)<input id="p-dose" type="number" value="50" step="0.1"></label>
+      <label>Frações<input id="p-fx" type="number" value="25"></label>
+    </div>
+    <label>Alvo <select id="p-alvo"></select></label>
+    <label>Normalização
+      <select id="p-metodo">
+        <option value="media_alvo">Média do alvo = 100%</option>
+        <option value="isocentro">Isocentro = 100%</option>
+        <option value="ponto">Ponto (x, y, z)</option>
+        <option value="maximo">Máximo do plano = 100%</option>
+        <option value="cobertura">Cobertura: x% do alvo recebe y% da dose</option>
+        <option value="um_fixas">UM fixas (plano importado)</option>
+      </select></label>
+    <div class="linha2" id="p-cob-linha">
+      <label>Volume do alvo (%)<input id="p-cobv" type="number" value="95" min="1" max="100" step="0.5"></label>
+      <label>recebe (% da prescrição)<input id="p-cobd" type="number" value="100" min="50" max="120" step="0.5"></label>
+    </div>
+    <label id="p-iso-linha" title="prescrever na isodose de x%: 100 = a normalização vale a prescrição; 95 = a prescrição fica na curva de 95% (o ponto de normalização recebe 105,3%)">
+      Prescrever na isodose de (%)<input id="p-isopct" type="number" value="100" min="50" max="120" step="0.5"></label>
+    <div class="linha3" id="p-ponto-linha">
+      <label>x<input id="p-px" type="number" value="0"></label>
+      <label>y<input id="p-py" type="number" value="0"></label>
+      <label>z<input id="p-pz" type="number" value="0"></label>
+    </div>
+    <button id="b-plano" class="primario" disabled>Criar plano</button>
+    <div class="caixa-import" id="caixa-modelo">
+      <div class="pequeno-txt"><b>Plano a partir de modelo</b> — campos, filtro e normalização do sítio, prontos para revisar
+        (usa o rótulo, a dose e as frações acima; vazio = as do modelo).</div>
+      <div class="linha-inline"><select id="mod-sel"></select><button id="b-modelo" class="pequeno" disabled>Criar</button></div>
+      <div id="mod-desc" class="pequeno-txt"></div>
+    </div>
+    <div class="pequeno-txt">Para outro plano na mesma TC, troque o rótulo e clique em <b>Novo plano</b>; o plano atual continua na sessão (seletor no topo).</div>
+    <div id="planos-dicom" class="oculto caixa-import">
+      <div class="pequeno-txt"><b>Planos DICOM nesta pasta</b> — importe para editar/recalcular no TPS (a dose
+        do outro sistema fica para comparação), ou crie um plano novo acima.</div>
+      <ul id="lista-planos-dicom"></ul>
+    </div>
+    <details class="sub" id="sec-iso" open><summary>Isocentro</summary>
+      <div class="isocentro">Atual (mm): <span id="iso-txt">—</span>
+        <button id="b-iso" class="pequeno" title="Usar a posição da cruz (3 vistas)" disabled>usar cruz</button>
+        <button id="b-iso-ir" class="pequeno" title="ir para o isocentro nas 3 vistas">⌖</button></div>
+      <div class="linha-inline"><label>Centro de<select id="iso-est"></select></label>
+        <button id="b-iso-est" class="pequeno" disabled title="centroide da estrutura escolhida">usar</button></div>
+      <div class="linha3"><label>x (mm)<input id="iso-x" type="number" step="0.5"></label>
+        <label>y (mm)<input id="iso-y" type="number" step="0.5"></label><label>z (mm)<input id="iso-z" type="number" step="0.5"></label></div>
+      <div class="linha-inline"><label title="arredonda cada coordenada (ex.: 5 mm), útil para marcar na pele">arredondar a (mm)<input id="iso-arr" type="number" value="0" min="0" max="10" step="0.5" style="width:4em"></label>
+        <button id="b-iso-xyz" class="pequeno" disabled>usar x, y, z</button></div>
+      <div class="pequeno-txt">Campos conformados são refeitos no novo isocentro; recalcule a dose.</div>
+    </details>
+    <details class="sub" id="sec-ref"><summary>Referência (marcas / BB) e deslocamentos</summary>
+      <div class="pequeno-txt">Zero da TC no posicionamento: a cruz das marcas de pele (BBs). Os deslocamentos até o isocentro vão para o relatório.</div>
+      <div class="botoes"><button id="b-ref-cruz" class="pequeno" disabled title="a referência é a posição da cruz">referência = cruz</button>
+        <button id="b-ref-auto" class="pequeno" disabled title="procura os marcadores radiopacos na pele e usa o centro deles">achar marcadores</button>
+        <button id="b-ref-ir" class="pequeno" disabled>⌖</button>
+        <button id="b-ref-rem" class="pequeno" disabled>remover</button></div>
+      <div id="desloc-txt" class="pequeno-txt"></div>
+    </details>
+  </div>
   </div>
   <div class="doca-corpo oculto" id="doca-avisos"><ul id="lista-avisos-doca"></ul></div>
 </section>
@@ -798,7 +774,47 @@
   <div id="modal-corpo"></div>
   <div class="botoes"><button id="modal-ok" class="primario">OK</button><button id="modal-cancelar">Cancelar</button></div>
 </div></div>
-<div id="ocupado" class="oculto"><div class="girando"></div><span id="ocupado-txt">Calculando…</span></div>
+<aside id="gaveta-aprov" class="oculto" aria-label="Aprovação e exportação">
+  <div class="gaveta-topo"><b>Aprovação e exportação</b><span class="espaco"></span><button id="gaveta-aprov-x" class="pequeno" title="fechar">✕</button></div>
+<div id="sec-aprov" class="gaveta-corpo">
+    <div id="checklist" class="checklist"></div>
+    <button id="b-cq-calc" class="pequeno" title="métricas de complexidade e os critérios da clínica para CQ só por cálculo independente">Complexidade e CQ por cálculo…</button>
+    <details class="sub" id="sec-qa"><summary>QA de paciente (plano de verificação)</summary>
+      <div class="pequeno-txt">Os campos de uma fração recalculados no fantoma de água: RTPLAN para entregar,
+        RTDOSE para o software do detector e o plano coronal no isocentro (CSV) para filme/gama.</div>
+      <div class="linha3">
+        <label>Fantoma<select id="qa-fan"><option value="cubo30">cubo 30 cm</option><option value="placas30x30x20">placas 30×30×20</option><option value="cilindro30">cilindro Ø30</option></select></label>
+        <label>Ângulos<select id="qa-modo"><option value="real">do plano</option><option value="gantry0">todos em 0°</option></select></label>
+        <label>Prof. iso (mm)<input id="qa-prof" placeholder="centro"></label>
+      </div>
+      <button id="b-qa" class="pequeno" disabled>Gerar QA</button>
+      <div id="qa-res" class="pequeno-txt"></div>
+    </details>
+    <div class="pequeno-txt">Aprovar, desaprovar e exportar pedem a sua senha (assinatura).</div>
+    <div class="botoes">
+      <button id="b-aprovar" class="primario" disabled>Aprovar</button>
+      <button id="b-desaprovar" disabled>Desaprovar…</button>
+    </div>
+    <label>Campos com segmentos exportados como
+      <select id="e-modo"><option value="step_and_shoot" selected>step-and-shoot num campo (como o Monaco)</option>
+        <option value="campos_separados">um campo por segmento</option></select></label>
+    <label class="check"><input type="checkbox" id="e-rs" checked> exportar também as estruturas (RTSTRUCT)</label>
+    <label>Pasta de destino (vazio = pasta do TPS)<span class="linha-inline"><input id="e-pasta"><button class="pequeno so-janela oculto" data-pasta="e-pasta" title="procurar a pasta">📁</button></span></label>
+    <details class="sub"><summary>Enviar ao Mosaiq (DICOM)</summary>
+      <div class="linha3">
+        <label>Host/IP<input id="m-host"></label>
+        <label>Porta<input id="m-porta" type="number" value="104"></label>
+        <label>AE destino<input id="m-ae" value="MOSAIQ"></label>
+      </div>
+      <label class="check"><input id="m-enviar" type="checkbox"> enviar ao exportar</label>
+    </details>
+    <label class="check"><input id="e-imagens" type="checkbox"> incluir CT e RTSTRUCT (sempre no plano 2D)</label>
+    <button id="b-exportar" class="primario" disabled>Exportar RTPLAN</button>
+    <div id="exportados"></div>
+  </div>
+</aside>
+<div id="ocupado" class="oculto"><div class="girando"></div><span id="ocupado-txt">Calculando…</span>
+  <div class="ocupado-botoes"><button id="oc-janela" class="pequeno" title="abre outra janela do TPS para trabalhar em outro paciente enquanto este cálculo roda (até 3 janelas)">＋ Outra janela</button><button id="oc-cancelar" class="pequeno perigo oculto" title="para o cálculo na próxima etapa">Cancelar o cálculo</button></div></div>
 <div id="toast" class="oculto"></div>
 <script src="/estatico/app.js"></script>
 <aside id="copiloto" class="oculto" aria-label="Copiloto do plano">

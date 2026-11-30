@@ -49,6 +49,16 @@ class ApiJanela:
             os.startfile(str(p if p.is_dir() else p.parent))  # noqa: S606
         return True
 
+    def nova_janela(self, url: str) -> dict:
+        """Outra janela do TPS (até 3): para trabalhar em outro paciente enquanto um cálculo roda."""
+        import webview
+        if len(webview.windows) >= 3:
+            return {"ok": False, "erro": "Já há 3 janelas abertas"}
+        api = ApiJanela()
+        api._janela = webview.create_window("TPS", url=url, js_api=api, width=1500, height=900, min_size=(1000, 640),
+                                            background_color="#0b0e12", text_select=True)
+        return {"ok": True, "janelas": len(webview.windows)}
+
     def caminho_dados(self) -> str:
         from tps import paths
         return str(paths.home())

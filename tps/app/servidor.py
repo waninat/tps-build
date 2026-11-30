@@ -45,7 +45,40 @@ class _JSONSeguro(JSONResponse):
 
 app = FastAPI(title="TPS", version=__version__, default_response_class=_JSONSeguro)
 SESSOES: dict[str, Sessao] = {}
-TRAVA = threading.Lock()                 # um cálculo por vez (numba já usa todos os núcleos)
+class _Travas:
+    """Uma trava por sessão: o cálculo de um paciente não bloqueia o trabalho em outro (outra janela). Operações sem
+    sessão (abrir um caso) não esperam ninguém. As linhas de cálculo do numba (OpenMP) aceitam cálculos simultâneos."""
+
+    def __init__(self):
+        self._m = threading.Lock()
+        self._por: dict[str, threading.RLock] = {}
+
+    def __call__(self, sid: str | None):
+        if sid is None:
+            return threading.RLock()
+        with self._m:
+            return self._por.setdefault(sid, threading.RLock())
+
+    def esquecer(self, sid: str):
+        with self._m:
+            self._por.pop(sid, None)
+
+
+TRAVA = _Travas()
+MAX_CALCULOS = 3                          # cálculos pesados ao mesmo tempo (uma por janela, até 3 janelas)
+_CALCULOS = threading.BoundedSemaphore(MAX_CALCULOS)
+
+
+class _vaga_de_calculo:
+    """Até MAX_CALCULOS cálculos pesados ao mesmo tempo; além disso, avisa em vez de enfileirar."""
+
+    def __enter__(self):
+        if not _CALCULOS.acquire(blocking=False):
+            raise ErroUsuario(f"Já há {MAX_CALCULOS} cálculos em andamento. Espere um terminar (cada cálculo usa "
+                              "todos os núcleos; vários ao mesmo tempo ficam mais lentos).")
+
+    def __exit__(self, *a):
+        _CALCULOS.release()
 _BANCO: Banco | None = None
 
 
@@ -313,7 +346,7 @@ def caso_ct(d: dict = Body(...), u: dict = Depends(usuario)):
         if aviso:
             return aviso
     s = Sessao()
-    with TRAVA:
+    with TRAVA(None):
         s.carregar_ct(pasta, d.get("curva", "siemens_spirit_oncomed"), float(d.get("voxel_mm", 3.0)),
                       sem_rtstruct=not d.get("exigir_rtstruct"))
     SESSOES[s.id] = s
@@ -344,7 +377,8 @@ def tarefas_cancelar(d: dict = Body(default={}), u: dict = Depends(usuario)):
 
 
 @app.post("/api/caso/upload")
-async def caso_upload(arquivos: list[UploadFile] = File(...), registrar: int = 0, u: dict = Depends(usuario)):
+async def caso_upload(arquivos: list[UploadFile] = File(...), registrar: int = 0, voxel_mm: float = 3.0,
+                      u: dict = Depends(usuario)):
     pasta = Path(tempfile.mkdtemp(prefix="tps_caso_", dir=paths.home()))
     for f in arquivos:
         destino = pasta / Path(f.filename or "x").name
@@ -356,8 +390,8 @@ async def caso_upload(arquivos: list[UploadFile] = File(...), registrar: int = 0
             return {**aviso, "enviada": True}         # a tela pergunta e confirma por /api/caso/ct (mover)
         pasta = nova
     s = Sessao()
-    with TRAVA:
-        s.carregar_ct(pasta)
+    with TRAVA(None):
+        s.carregar_ct(pasta, voxel_mm=float(voxel_mm or 3.0))
     SESSOES[s.id] = s
     auditar(u, "caso_enviado", s, arquivos=len(arquivos))
     return s.resumo()
@@ -428,11 +462,11 @@ def caso_abrir_recebido(cid: str, d: dict = Body(default={}), u: dict = Depends(
     s = Sessao()
     arq = next((p.get("arquivo") for p in c.get("planos") or [] if p.get("rotulo") == d.get("plano") and p.get("arquivo")),
                None)
-    with TRAVA:
+    with TRAVA(None):
         if arq:
             s.abrir(arq)
         else:
-            s.carregar_ct(c["pasta"], sem_rtstruct=True)
+            s.carregar_ct(c["pasta"], voxel_mm=float(d.get("voxel_mm") or 3.0), sem_rtstruct=True)
     SESSOES[s.id] = s
     auditar(u, "caso_recebido_aberto", s, caso=cid, plano=d.get("plano"))
     return s.resumo()
@@ -459,7 +493,7 @@ def estruturas_desaprovar(sid: str, d: dict = Body(...), u: dict = Depends(usuar
     from tps.app import automacao
     s = _s(sid)
     a = banco().assinar(u, d.get("senha", ""), PODE_APROVAR, "desaprovar estruturas")
-    with TRAVA:
+    with TRAVA(sid):
         try:
             r = automacao.desaprovar_estruturas(s, a["login"], PAPEIS[a["papel"]], str(d.get("motivo", ""))[:300])
         except ValueError as e:
@@ -475,7 +509,7 @@ def estruturas_aprovar(sid: str, d: dict = Body(...), u: dict = Depends(usuario)
     from tps.app import automacao
     s = _s(sid)
     a = banco().assinar(u, d.get("senha", ""), PODE_APROVAR, "aprovar estruturas")
-    with TRAVA:
+    with TRAVA(sid):
         try:
             r = automacao.aprovar_estruturas(s, a["login"], PAPEIS[a["papel"]])
         except ValueError as e:
@@ -488,7 +522,7 @@ def estruturas_aprovar(sid: str, d: dict = Body(...), u: dict = Depends(usuario)
 @app.post("/api/caso/abrir")
 def caso_abrir(d: dict = Body(...), u: dict = Depends(usuario)):
     s = Sessao()
-    with TRAVA:
+    with TRAVA(None):
         s.abrir(d["arquivo"])
     SESSOES[s.id] = s
     auditar(u, "plano_aberto", s, arquivo=d["arquivo"])
@@ -510,6 +544,7 @@ def resumo(sid: str, u: dict = Depends(usuario)):
 def fechar_sessao(sid: str, u: dict = Depends(usuario)):
     """Fecha o paciente: a sessão sai da memória (o que foi salvo continua salvo)."""
     s = SESSOES.pop(sid, None)
+    TRAVA.esquecer(sid)
     if s is not None:
         auditar(u, "caso_fechado", s)
     return {"fechado": s is not None}
@@ -520,7 +555,7 @@ def plano_automatico(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     """Plano automático de uma técnica (3D ou VMAT) na sessão aberta, sem o gatilho da aprovação das estruturas."""
     from tps.app import automacao
     s = _s(sid)
-    with TRAVA:
+    with _vaga_de_calculo(), TRAVA(sid):
         try:
             r = automacao.planejar_na_sessao(s, str(d.get("tecnica", "3D")), str(d.get("alvo", "")),
                                              float(d.get("dose_total") or 0), int(d.get("fracoes") or 0),
@@ -553,7 +588,7 @@ def plano(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
 @app.post("/api/{sid}/modelo_plano")
 def aplicar_modelo(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         r = s.aplicar_modelo(str(d.get("modelo", "")), str(d.get("rotulo", "PLANO1")), d.get("dose_total"),
                              d.get("fracoes"), d.get("alvo") or None, bool(d.get("calcular", True)))
     auditar(u, "plano_de_modelo", s, modelo=d.get("modelo"), rotulo=d.get("rotulo"))
@@ -563,7 +598,7 @@ def aplicar_modelo(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
 @app.post("/api/{sid}/plano/renomear")
 def plano_renomear(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         antigo = s.plano.rotulo if s.plano else None
         r = s.renomear_plano(str(d.get("rotulo", "")))
     auditar(u, "plano_renomeado", s, de=antigo, para=d.get("rotulo"))
@@ -574,7 +609,7 @@ def plano_renomear(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
 def referencia(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     """Ponto de referência (marcas/BB) do posicionamento: na cruz, automático (marcadores) ou removido."""
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         r = s.definir_referencia(d.get("xyz"), bool(d.get("automatico")))
     auditar(u, "referencia_definida", s, **r)
     return {**r, "resumo": s.resumo()}
@@ -583,7 +618,7 @@ def referencia(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
 @app.post("/api/{sid}/isocentro")
 def isocentro(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         s.definir_isocentro(d.get("xyz"), d.get("estrutura") or None, float(d.get("arredondar_mm") or 0))
         return s.resumo()
 
@@ -592,7 +627,7 @@ def isocentro(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
 def campos_todos(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     """Mesmo ajuste (margem, blindagens, colimador…) em todos os campos 3D."""
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         r = s.aplicar_a_todos(d.get("spec") or {}, d.get("campos") or None)
     auditar(u, "campos_ajustados", s, campos=r["campos"])
     return {**s.resumo(), "ajuste_todos": r}
@@ -601,7 +636,7 @@ def campos_todos(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
 @app.post("/api/{sid}/campo")
 def campo(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         r = s.salvar_campo(d)
     auditar(u, "campo_salvo", s, campo=r["campo"]["nome"], gantry=r["campo"]["gantry"])
     return {**s.resumo(), "campo_salvo": r}
@@ -618,7 +653,7 @@ def laminas(sid: str, nome: str, d: dict = Body(...), u: dict = Depends(usuario)
 @app.post("/api/{sid}/campo/{nome}/lamina")
 def mover_lamina(sid: str, nome: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         if d.get("jaw"):
             s.mover_jaw(nome, str(d["jaw"]), float(d["pos"]))
         else:
@@ -630,7 +665,7 @@ def mover_lamina(sid: str, nome: str, d: dict = Body(...), u: dict = Depends(usu
 @app.post("/api/{sid}/campo/{nome}/desenho")
 def desenho_laminas(sid: str, nome: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         r = s.desenhar_laminas(nome, d.get("pontos") or [], str(d.get("modo", "abrir")), d.get("encontro", "fora"))
     auditar(u, "laminas_desenhadas", s, campo=nome, modo=d.get("modo"))
     return {**s.resumo(), "desenho_avisos": r.get("avisos", [])}
@@ -647,8 +682,13 @@ def remover(sid: str, nome: str, u: dict = Depends(usuario)):
 @app.post("/api/{sid}/calcular")
 def calcular(sid: str, d: dict = Body(default={}), u: dict = Depends(usuario)):
     s = _s(sid)
-    with TRAVA:
-        r = s.calcular(d)
+    ev = s.__dict__.setdefault("_cancelar", threading.Event())
+    with _vaga_de_calculo(), TRAVA(sid):
+        ev.clear()
+        try:
+            r = s.calcular(d)
+        finally:
+            ev.clear()
     auditar(u, "dose_calculada", s, opcoes=d, hi=r.get("resultado", {}).get("hi"))
     return r
 
@@ -656,7 +696,7 @@ def calcular(sid: str, d: dict = Body(default={}), u: dict = Depends(usuario)):
 @app.post("/api/{sid}/imrt/campos")
 def imrt_campos(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         r = s.campos_imrt(int(d.get("n", 7)), float(d.get("inicio", 0)), d.get("alvo") or None,
                           float(d.get("margem_mm", 5)), float(d.get("colimador", 0)))
     auditar(u, "imrt_campos", s, n=d.get("n"), inicio=d.get("inicio"))
@@ -669,7 +709,7 @@ def dca_arcos(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     col = d.get("colimadores", "auto")
     if isinstance(col, str) and col not in ("", "auto"):
         col = [float(x) for x in col.replace(";", ",").split(",") if x.strip()]
-    with TRAVA:
+    with TRAVA(sid):
         return _s(sid).campos_dca(int(d.get("n", 1)), float(d.get("inicio", 181)), float(d.get("fim", 179)),
                                   str(d.get("sentido", "CW")), d.get("alvo") or None, float(d.get("margem_mm", 5)),
                                   col if isinstance(col, list) else "auto", float(d.get("passo_cp", 5)),
@@ -678,7 +718,7 @@ def dca_arcos(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
 
 @app.get("/api/{sid}/cq_calculo")
 def cq_calculo(sid: str, u: dict = Depends(usuario)):
-    with TRAVA:
+    with TRAVA(sid):
         return _s(sid).cq_por_calculo()
 
 
@@ -688,7 +728,7 @@ def vmat_arcos(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     cols = d.get("colimadores")
     if isinstance(cols, str):
         cols = [float(x) for x in cols.replace(";", ",").split(",") if x.strip()]
-    with TRAVA:
+    with TRAVA(sid):
         r = s.campos_vmat(int(d.get("n", 1)), float(d.get("inicio", 181)), float(d.get("fim", 179)),
                           d.get("sentido", "CW"), d.get("alvo") or None, float(d.get("margem_mm", 5)), cols)
     auditar(u, "vmat_arcos", s, n=d.get("n"), inicio=d.get("inicio"), fim=d.get("fim"), sentido=d.get("sentido"))
@@ -697,7 +737,7 @@ def vmat_arcos(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
 
 @app.get("/api/{sid}/imrt/objetivos")
 def imrt_objetivos(sid: str, refazer: bool = False, sitio: str = "", u: dict = Depends(usuario)):
-    with TRAVA:
+    with TRAVA(sid):
         return _s(sid).objetivos_imrt_sugeridos(refazer, sitio or None)
 
 
@@ -715,7 +755,7 @@ def fusao_acao(sid: str, acao: str, d: dict = Body(default={}), u: dict = Depend
 
     def prog(msg):
         s.progresso = msg
-    with TRAVA:
+    with TRAVA(sid):
         try:
             if acao == "carregar":
                 return FU.carregar(s, str(d.get("pasta", "")))
@@ -766,7 +806,7 @@ def copiloto(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
 
     def prog(msg):
         s.progresso = msg
-    with TRAVA:
+    with TRAVA(sid):
         try:
             r = CP.conversar(s, texto, prog, novo=bool(d.get("novo")))
         except ErroUsuario:
@@ -784,7 +824,7 @@ def copiloto(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
 def copiloto_desfazer(sid: str, u: dict = Depends(usuario)):
     from tps.app import copiloto as CP
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         try:
             CP.desfazer(s)
         except ValueError as e:
@@ -800,7 +840,7 @@ def imrt_assistente(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     motor = d.get("motor") or "regras"
     if motor not in ("regras", "claude", "auto"):
         raise ErroUsuario("Motor do assistente inválido")
-    with TRAVA:
+    with TRAVA(sid):
         r = s.assistente_objetivos(str(d.get("texto", ""))[:2000], d.get("sitio") or None, bool(d.get("aplicar")),
                                    motor, d.get("proposta") if d.get("aplicar") else None)
     if r.get("motor") == "claude":
@@ -810,6 +850,15 @@ def imrt_assistente(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     return r
 
 
+
+
+@app.post("/api/{sid}/cancelar")
+def cancelar_calculo(sid: str, u: dict = Depends(usuario)):
+    """Cancela o cálculo em andamento desta sessão: ele para na próxima etapa (sem a trava do cálculo)."""
+    s = _s(sid)
+    s.__dict__.setdefault("_cancelar", threading.Event()).set()
+    auditar(u, "calculo_cancelado", s)
+    return {"cancelando": True}
 
 
 @app.get("/api/{sid}/progresso")
@@ -829,7 +878,7 @@ def densidade(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
 @app.post("/api/{sid}/bolus")
 def bolus(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         nome = s.criar_bolus(float(d.get("espessura_mm", 5)), d.get("campos") or [])
     auditar(u, "bolus_criado", s, nome=nome, espessura_mm=d.get("espessura_mm"), campos=d.get("campos"))
     return s.resumo()
@@ -846,14 +895,14 @@ def remover_bolus(sid: str, nome: str, u: dict = Depends(usuario)):
 @app.post("/api/{sid}/plano/trocar")
 def plano_trocar(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         return s.trocar_plano(str(d.get("rotulo", "")))
 
 
 @app.post("/api/{sid}/plano/copiar")
 def plano_copiar(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         r = s.copiar_plano(str(d.get("rotulo", "")))
     auditar(u, "plano_copiado", s)
     return r
@@ -862,7 +911,7 @@ def plano_copiar(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
 @app.delete("/api/{sid}/plano/{rotulo}")
 def plano_remover(sid: str, rotulo: str, u: dict = Depends(usuario)):
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         r = s.remover_plano(rotulo)
     auditar(u, "plano_removido_da_sessao", s, rotulo=rotulo)
     return r
@@ -874,7 +923,7 @@ def plano_apagar(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)
     banco().assinar(u, d.get("senha", ""), set(PAPEIS) - {"medico"}, "apagar planos")
     rotulo = str(d.get("rotulo", ""))
-    with TRAVA:
+    with TRAVA(sid):
         r, chaves = s.apagar_plano(rotulo)
     for c in chaves:
         banco().apagar_plano(c)
@@ -918,7 +967,7 @@ def remover_setup(sid: str, nome: str, u: dict = Depends(usuario)):
 @app.post("/api/{sid}/importar_plano")
 def importar_plano(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         r = s.importar_plano(str(d.get("arquivo", "")))
     auditar(u, "plano_importado", s, arquivo=d.get("arquivo"))
     return r
@@ -927,7 +976,7 @@ def importar_plano(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
 @app.post("/api/{sid}/contorno/{acao}")
 def contorno(sid: str, acao: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         if acao == "nova":
             r = s.nova_estrutura(d.get("nome", ""), d.get("tipo", "ORGAN"), d.get("cor"))
         elif acao == "editar":
@@ -972,7 +1021,7 @@ def contorno(sid: str, acao: str, d: dict = Body(...), u: dict = Depends(usuario
 @app.post("/api/{sid}/estrutura")
 def estrutura(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         r = s.criar_estrutura(d.get("nome", ""), d.get("operacao", ""), d.get("a", ""), d.get("b"),
                               d.get("margens"), bool(d.get("contrair", False)), float(d.get("interno_mm", 0) or 0),
                               float(d.get("externo_mm", 0) or 0), d.get("nivel_gy"), d.get("cor"),
@@ -1034,7 +1083,7 @@ def dose_ponto(sid: str, x: float, y: float, z: float, u: dict = Depends(usuario
 def relatorio_medico(sid: str, u: dict = Depends(usuario)):
     from tps.app.relatorio_pdf import relatorio_medico_pdf
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         try:
             pdf = relatorio_medico_pdf(s, u)
         except ValueError as e:
@@ -1048,7 +1097,7 @@ def relatorio_medico(sid: str, u: dict = Depends(usuario)):
 def relatorio_pdf(sid: str, u: dict = Depends(usuario)):
     from tps.app.relatorio_pdf import relatorio_pdf as gerar
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         dados = gerar(s, u)
     auditar(u, "relatorio_pdf", s)
     nome = f"Relatorio_{s.plano.rotulo if s.plano else 'plano'}.pdf"
@@ -1061,7 +1110,7 @@ def checkfilm_pdf(sid: str, u: dict = Depends(usuario)):
     s = _s(sid)
     if not s.plano or not s.plano.campos:
         raise ErroUsuario("Plano sem campos")
-    with TRAVA:
+    with TRAVA(sid):
         dados = folha_pdf(s)
     auditar(u, "checkfilm_pdf", s)
     return Response(dados, media_type="application/pdf",
@@ -1131,14 +1180,14 @@ def sobreposicao(sid: str, vista: str, idx: int, isodoses: bool = True, niveis: 
 @app.get("/api/{sid}/checklist")
 def checklist(sid: str, u: dict = Depends(usuario)):
     from tps.app.checklist import checklist as chk
-    with TRAVA:
+    with TRAVA(sid):
         return chk(_s(sid))
 
 
 @app.post("/api/{sid}/soma_planos")
 def soma_planos(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         r = s.soma_planos(list(d.get("rotulos") or []), str(d.get("modo", "fisica")),
                           float(d.get("ab_alvo", 10)), float(d.get("ab_oar", 3)), d.get("ab_estruturas") or {})
     auditar(u, "soma_planos", s, rotulos=r["rotulos"], modo=r["modo"])
@@ -1148,13 +1197,13 @@ def soma_planos(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
 @app.post("/api/{sid}/comparar_planos")
 def comparar_planos(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)
-    with TRAVA:
+    with TRAVA(sid):
         return s.comparar_planos(str(d.get("a", "")), str(d.get("b", "")))
 
 
 @app.get("/api/{sid}/bev/{nome}")
 def bev(sid: str, nome: str, u: dict = Depends(usuario)):
-    with TRAVA:
+    with TRAVA(sid):
         return _s(sid).bev(nome)
 
 
@@ -1162,14 +1211,14 @@ def bev(sid: str, nome: str, u: dict = Depends(usuario)):
 def bev_dose(sid: str, nome: str, modo: str = "max", minimo: float = 95.0, maximo: float = 0.0, estrutura: str = "",
              u: dict = Depends(usuario)):
     """Dose em colorwash no BEV (máxima no raio ou no plano do isocentro)."""
-    with TRAVA:
+    with TRAVA(sid):
         return Response(_s(sid).bev_dose(nome, modo, minimo, maximo, estrutura or None), media_type="image/png",
                         headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/{sid}/drr/{nome}.png")
 def drr(sid: str, nome: str, u: dict = Depends(usuario)):
-    with TRAVA:
+    with TRAVA(sid):
         return Response(_s(sid).drr(nome), media_type="image/png")
 
 
@@ -1197,8 +1246,10 @@ def exportar(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)
     banco().assinar(u, d.get("senha", ""), PODE_EXPORTAR, "exportar planos")
     destino = d.get("pasta") or str(paths.home() / "exportados" / s.id)
-    r = s.exportar(destino, d.get("modo_segmentos"), d.get("incluir_imagens"), bool(d.get("rtstruct", True)))
-    auditar(u, "plano_exportado", s, arquivos=r["arquivos"], hash=s.plano.aprovacao["hash"])
+    r = s.exportar(destino, d.get("modo_segmentos"), d.get("incluir_imagens"), bool(d.get("rtstruct", True)),
+                   sem_aprovar=bool(d.get("sem_aprovar")))
+    auditar(u, "plano_exportado", s, arquivos=r["arquivos"], hash=(s.plano.aprovacao or {}).get("hash"),
+            aprovado=bool(s.plano.aprovacao))
     if d.get("enviar"):
         e = d["enviar"]
         r["envio"] = s.enviar_dicom(r["arquivos"], e["host"], int(e["porta"]), e["ae_destino"], e.get("ae_local", "TPS"))
@@ -1211,7 +1262,7 @@ def qa_paciente(sid: str, d: dict = Body(default={}), u: dict = Depends(usuario)
     s = _s(sid)
     destino = d.get("pasta") or str(paths.home() / "exportados" / s.id / "QA")
     pr = d.get("profundidade_iso_mm")
-    with TRAVA:
+    with TRAVA(sid):
         r = s.gerar_qa(destino, str(d.get("fantoma", "cubo30")), str(d.get("modo", "real")),
                        float(pr) if pr not in (None, "") else None)
     auditar(u, "qa_paciente", s, modo=r["modo"], arquivos=r["arquivos"])

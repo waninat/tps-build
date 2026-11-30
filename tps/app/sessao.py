@@ -2029,7 +2029,8 @@ class Sessao:
             raise ErroUsuario("Plano com arcos: otimize o VMAT (os arcos ainda não têm pontos de controle)")
         if opcoes.get("vmat") and not arcos:
             raise ErroUsuario("Crie os arcos antes de otimizar o VMAT")
-        if pr.metodo != "um_fixas" and not so_normalizar and not manter_imrt and not manter_vmat:
+        reot_vmat = bool((opcoes.get("vmat") or {}).get("reotimizar"))    # reotimizar parte dos arcos que já existem
+        if pr.metodo != "um_fixas" and not so_normalizar and not manter_imrt and not manter_vmat and not reot_vmat:
             self._remover_derivados()                           # importado: segmentos e UM são os do plano original
         p.modelo_feixe = self._info_modelo()
         self.avisos = []
@@ -2173,7 +2174,8 @@ class Sessao:
         return hashlib.sha256(json.dumps(d, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
     def _algoritmo(self, opcoes: dict | None = None) -> dict:
-        """Algoritmo da dose final do plano. VMAT: Monte Carlo por padrão; o resto: collapsed cone."""
+        """Algoritmo da dose final do plano: collapsed cone por padrão (também no VMAT, desde a 0.9.15: o Monte Carlo
+        a 1% leva dezenas de minutos); Monte Carlo quando pedido, com a incerteza escolhida."""
         p = self.plano
         cd = dict(p.calculo_dose or {})
         if opcoes and opcoes.get("algoritmo"):
@@ -2188,9 +2190,8 @@ class Sessao:
             cd["incerteza_pct"] = inc
         if opcoes and opcoes.get("dose_na_agua") is not None:
             cd["dose_na_agua"] = bool(opcoes["dose_na_agua"])
-        vmat = p.tecnica == "VMAT" or bool(opcoes and opcoes.get("vmat"))
-        cd.setdefault("algoritmo", "MC" if vmat else "CCC")
-        cd.setdefault("incerteza_pct", 1.0)
+        cd.setdefault("algoritmo", "CCC")
+        cd.setdefault("incerteza_pct", 2.0)
         cd.setdefault("dose_na_agua", False)
         return cd
 
@@ -2402,11 +2403,28 @@ class Sessao:
                   "largura_min_mm": float(vm.get("largura_min_mm") or 15.0), "jaw_x_segue": False,
                   "peso_nto": max(float(vm.get("peso_nto", 1.0) or 0.0), 3.0)}
 
+        reot, fator_ant = bool(vm.get("reotimizar")), None
+        if reot:
+            # ajuste em cima do plano pronto: mesmos pontos de controle; poucas varreduras; o fator da redução parte
+            # do que a otimização anterior achou
+            arcs = [c for c in p.campos if c.e_arco]
+            if not arcs or not all(c.pontos_controle and (c.mu or 0) > 0 for c in arcs):
+                raise ErroUsuario("Reotimizar: o plano ainda não tem os arcos otimizados (use Otimizar)")
+            c0 = arcs[0]
+            vm = {**vm, "espacamento_cp": V.comprimento_arco(c0.gantry, c0.arco_fim, c0.sentido)
+                  / max(len(c0.pontos_controle) - 1, 1), "iteracoes": min(int(vm.get("iteracoes", 2) or 2), 3)}
+            hist = ((((self.resultado or {}).get("info") or {}).get("vmat") or {}).get("etapas") or {}).get("fator_no_arco")
+            try:
+                fator_ant = float(hist[-1] if isinstance(hist, (list, tuple)) else hist) if hist else None
+            except (TypeError, ValueError):
+                fator_ant = None
+
         def prog(msg):
             self.progresso = msg
         try:
             r = V.otimizar_vmat(p, g, self.doses_um, objs, corpo, m.colim, m.modelo, V.LimitesVMAT.da_maquina(m.raw),
-                                reduzir=reduzir, nucleo=nucleo,
+                                reduzir=reduzir, nucleo=nucleo, reotimizar=reot,
+                                fator_reducao=fator_ant if reot else None,
                                 razao_alvo=1.0 + float(vm.get("heterogeneidade_pct", 10.0)) / 100.0,
                                 aperto_queda=float(vm.get("aperto_queda", 1.0) or 1.0),
                                 setor_graus=float(vm.get("setor_graus", 24)), iteracoes=int(vm.get("iteracoes", 6)),
@@ -3013,7 +3031,8 @@ class Sessao:
                 "um_total": round(sum(float(c.mu) for c in r.plano.campos), 1), "modo": modo, "fantoma": fantoma}
 
     def exportar(self, destino: str | Path, modo_segmentos: str | None = None,
-                 incluir_imagens: bool | None = None, incluir_rtstruct: bool = True) -> dict:
+                 incluir_imagens: bool | None = None, incluir_rtstruct: bool = True, sem_aprovar: bool = False) -> dict:
+        """sem_aprovar=True: exporta o rascunho; o RTPLAN sai com ApprovalStatus UNAPPROVED (teste, QA, revisão)."""
         self._exigir_plano()
         self._exigir(self.dose_atualizada and self.dose_fx is not None, "Calcule a dose antes de exportar")
         destino = Path(destino)
@@ -3033,7 +3052,7 @@ class Sessao:
             from tps.planejamento.perfil_sistema import convencoes_exportacao
             extras["convencoes"] = convencoes_exportacao(p.perfil)
             rp = exportar_rtplan(p, self.maquina.colim, destino / f"RP_{base}.dcm", modo_segmentos=modo_segmentos,
-                                 extras=extras)
+                                 extras=extras, exigir_aprovado=not (sem_aprovar and not p.aprovacao))
         except (ValueError, PermissionError) as e:
             raise ErroUsuario(str(e)) from e
         problemas = conferir_rtplan(pydicom.dcmread(destino / f"RP_{base}.dcm"))

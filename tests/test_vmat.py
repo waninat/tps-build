@@ -165,10 +165,10 @@ def test_vmat_de_ponta_a_ponta(cli, monkeypatch):
     assert c.post(f"/api/{sid}/calcular", json={}).status_code == 400          # arco sem pontos de controle
     obj = [{"estrutura": "PTV_fantoma", "tipo": "alvo", "dose_gy": 50, "peso": 5},
            {"estrutura": "Osso_inserto", "tipo": "media", "dose_gy": 15, "peso": 1, "restrito": True}]
-    r = _ok(c.post(f"/api/{sid}/calcular", json={"metodo": "media_alvo", "incerteza_mc": 3, "vmat": {
+    r = _ok(c.post(f"/api/{sid}/calcular", json={"metodo": "media_alvo", "algoritmo": "MC", "incerteza_mc": 3, "vmat": {
         "objetivos": obj, "iteracoes": 1, "setor_graus": 32}}))
     vm = r["resultado"]["info"]["vmat"]
-    mc = r["resultado"]["info"]["mc"]                                   # VMAT: dose final por Monte Carlo
+    mc = r["resultado"]["info"]["mc"]                                   # dose final por Monte Carlo (pedido)
     assert r["plano"]["calculo_dose"]["algoritmo"] == "MC" and 0 < mc["incerteza_pct"] <= 3.5
     assert r["plano"]["tecnica"] == "VMAT" and vm["arcos"]["ARCO1"]["pontos"] == 180
     assert 0 < vm["arcos"]["ARCO1"]["tempo_s"] < 300
