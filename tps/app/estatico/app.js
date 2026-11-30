@@ -2539,8 +2539,8 @@ async function janelaPacientes() {
   const data = (t) => esc(String(t || "").replace("T", " ").slice(0, 16));
   const linhas = lista.map((p, k) => `<tr data-pac="${esc((p.nome + " " + p.id).toLowerCase())}">
     <td><b>${esc(p.nome || "(sem nome)")}</b><div class="pequeno-txt">${esc(p.id || "sem ID")} · ${data(p.atualizado)}</div></td>
-    <td>${p.tcs.map(t => `<div class="pac-tc"><button class="pequeno" data-abrir-caso="${esc(t.caso)}" title="abre a TC com as estruturas mais recentes">TC ${esc(t.data_tc || t.caso)}</button>
-        <span class="pequeno-txt">${t.cortes ? t.cortes + " cortes · " : ""}${esc(t.estado || "")}${t.estruturas_aprovadas ? " · estruturas aprovadas" : ""}</span>
+    <td>${p.tcs.map(t => `<div class="pac-tc"><button class="pequeno" data-abrir-caso="${esc(t.caso)}" title="abre a TC com as estruturas mais recentes">TC ${esc(/^\d{8}$/.test(t.data_tc || "") ? t.data_tc.slice(6) + "/" + t.data_tc.slice(4, 6) + "/" + t.data_tc.slice(0, 4) : (t.data_tc || ""))}</button>
+        <span class="pequeno-txt">${esc(t.caso)} · ${t.cortes ? t.cortes + " cortes · " : ""}${esc(t.estado || "")}${t.estruturas_aprovadas ? " · estruturas aprovadas" : ""}</span>
         ${t.planos.map(x => `<div class="pac-plano">↳ <button class="pequeno" data-abrir-plano="${esc(t.caso)}" data-plano="${esc(x.rotulo)}" ${x.arquivo ? "" : "disabled"}>${esc(x.rotulo)}</button>
           <span class="pequeno-txt">${esc(x.tecnica || "")} · ${esc(x.estado || "")}${x.hi != null ? ` · HI ${x.hi}` : ""}</span></div>`).join("")}</div>`).join("") || '<span class="pequeno-txt">sem TC no sistema</span>'}</td>
     <td>${p.planos_salvos.map(x => `<div><button class="pequeno" data-abrir-salvo="${esc(x.arquivo)}">${esc(x.rotulo)}</button>

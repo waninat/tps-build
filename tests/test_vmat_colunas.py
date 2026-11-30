@@ -209,3 +209,19 @@ def test_protecoes_3d_a_partir_das_restricoes_que_falharam():
     assert p[0]["valor"] == 50.0 and p[0]["volume_pct"] == pytest.approx(45.0)        # 10% abaixo do limite
     assert p[1]["valor"] == 45.0 and p[1]["volume_pct"] == pytest.approx(36.0)        # 40 de 100 cm³ = 40% → 36%
     assert p[2]["valor"] == pytest.approx(36.0)
+
+
+def test_alvo_dentro_de_outro_ptv_gera_aviso():
+    from types import SimpleNamespace as NS
+    from tps.app.automacao import _alvos_ambiguos
+    grande = np.zeros((10, 20, 20), bool)
+    grande[2:8, 4:16, 4:16] = True
+    pequeno = np.zeros_like(grande)
+    pequeno[4:6, 8:12, 8:12] = True
+    fora = np.zeros_like(grande)
+    fora[0:2, 0:3, 0:3] = True
+    s = NS(estruturas={"PTV50@25": NS(mascara=pequeno), "PTV50": NS(mascara=grande), "PTV_BOOST": NS(mascara=fora),
+                       "RETO": NS(mascara=grande)}, grade=NS(voxel_cc=0.027))
+    av = _alvos_ambiguos(s, {"PTV50@25": 50.0})
+    assert len(av) == 1 and "PTV50@25" in av[0] and "PTV50 " in av[0] and "ATENÇÃO" in av[0]
+    assert _alvos_ambiguos(s, {"PTV50": 50.0}) == []           # o alvo é o maior: nada a avisar

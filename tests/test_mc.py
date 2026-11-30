@@ -111,3 +111,21 @@ def test_hash_do_modelo_e_do_plano_nao_mudam_sem_mc():
     pl = Plano("X", "1", "m", "M", Prescricao(50, 25, "PTV", "media_alvo"),
                [Campo("G0", 0.0, jaw_x=(-50, 50), jaw_y=(-50, 50), mlc_a=[-50.0], mlc_b=[50.0], mu=100.0)])
     assert "calculo_dose" not in pl.conteudo()
+
+
+def test_gas_encostado_no_tecido_sem_pico_de_dose(maquina):
+    """Os voxels de gás (ou pulmão) na borda do tecido não recebem a energia perdida no tecido: antes davam 1,4 a
+    2,7× a dose da água em volta (o «ponto quente» de 227% em gás do reto num VMAT)."""
+    from tps.engine.calc import DoseGrid
+    from tps.engine.phantom import square_field
+    from tps.mc import calculo as MC
+    eta = np.ones((40, 60, 40))
+    eta[:, :6, :] = 0.0
+    eta[14:26, 24:34, 14:26] = 0.08                    # bolsa de gás de 3,6 × 3 × 3,6 cm
+    g = DoseGrid(eta, np.array([-58.5, 1.5, -58.5]), np.full(3, 3.0))
+    seg = square_field(8.0, 8.0, 1000.0, 1000.0, 1.0, np.asarray(maquina.colim.limites_laminas))
+    r = MC.transportar(g, [seg], maquina.modelo, incerteza_pct=1.0, historias_max=10_000_000, historias_min=10_000_000)
+    agua = r.dose[16:24, 20:23, 16:24].mean()          # água logo antes da bolsa
+    bolsa = r.dose[14:26, 24:34, 14:26]
+    assert np.percentile(bolsa, 99) < 1.25 * agua and bolsa.max() < 1.5 * agua
+    assert 0.5 * agua < bolsa[2:-2, 2:-2, 2:-2].mean() < 1.1 * agua
