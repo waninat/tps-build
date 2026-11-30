@@ -177,6 +177,7 @@ def test_vmat_de_ponta_a_ponta(cli, monkeypatch):
     assert est["Osso_inserto"]["Dmean"] < 15 * 1.06
     conf = r["resultado"]["conferencia_um"]
     comp = [k for k in conf if k.get("composta")]
+    print("CONFERENCIA", comp[0]["dif_pct"] if comp else None)
     assert comp and abs(comp[0]["dif_pct"]) < 10
     chk = {i["id"]: i for i in _ok(c.get(f"/api/{sid}/checklist"))}
     assert chk["imrt_qa"]["estado"] == "aviso" and "VMAT" in chk["imrt_qa"]["titulo"]
