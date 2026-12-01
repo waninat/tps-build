@@ -51,3 +51,13 @@ O caso exato do usuário (quente posterior) não foi reproduzido: faltam as opç
 
 - Exportar 3D no formato que o Monaco abre como "3D": o arquivo enviado tinha só a TC e as estruturas; falta o
   RTPLAN de um plano 3D do Monaco para comparar atributo por atributo.
+
+## Constraints para o Monaco (.hyp)
+
+- A exportação de plano IMRT/VMAT (perfil TPS ou Monaco) grava também `<plano>_<data>.hyp`: a prescrição IMRT do
+  Monaco com as funções de custo, na estrutura de um .hyp salvo pelo Monaco 6.1.4 do serviço.
+- Códigos confirmados no arquivo do Monaco: `qp` (Target Penalty), `o_q` (Quadratic Overdose), `mxd` (Maximum Dose),
+  `se` (Serial). Objetivos de DVH e paralelo não entram (código não confirmado): ficam no CSV e geram um aviso.
+- Contorno externo: as três funções do modelo do serviço, proporcionais à prescrição.
+- Isocentro em (x, z, −y) do DICOM. Motores de dose e equipamento copiados do exemplo (Precise do serviço).
+- **Não validado no Monaco**: a 1ª linha (identificador) é a do exemplo; os pesos são os iniciais.

@@ -3071,6 +3071,8 @@ class Sessao:
             from tps.planejamento.perfil_sistema import gravar_ficha
             arquivos += gravar_ficha(p.perfil, p.objetivos_imrt, destino, base,
                                      f"{p.rotulo} — {p.prescricao.dose_total_gy:g} Gy / {p.prescricao.fracoes} fx")
+            if p.perfil != "eclipse":
+                arquivos += self._hyp_monaco(destino, base)
         if incluir_imagens is None:
             incluir_imagens = self.tipo == "fantoma"          # CT real: o Mosaiq normalmente já tem as imagens
         if incluir_imagens:
@@ -3083,6 +3085,26 @@ class Sessao:
         self._registrar(f"Exportado para {destino} ({modo_segmentos})"
                         + (f"; entregabilidade: {len(entrega)} ponto(s) de atenção" if entrega else ""))
         return {"arquivos": [str(a) for a in arquivos], "pasta": str(destino), "entregabilidade": _resumir_entrega(entrega)}
+
+    def _hyp_monaco(self, destino: Path, base: str) -> list[Path]:
+        """Prescrição IMRT do Monaco (.hyp) com as funções de custo do plano, para reotimizar lá. SRS-EXP-032."""
+        from tps.exportacao import hyp_monaco as H
+        from tps.planejamento.vmat import comprimento_arco
+        p = self.plano
+        corpo = next((e.nome for e in self.estruturas.values()
+                      if e.tipo.upper() == "EXTERNAL" or e.nome.lower() in ("body", "external", "corpo", "externo")), None)
+        feixes = [{"descricao": c.nome, "gantry": c.gantry, "colimador": c.colimador, "mesa": c.mesa,
+                   "arco_graus": comprimento_arco(c.gantry, c.arco_fim, c.sentido) if c.e_arco else 0.0}
+                  for c in p.campos if not c.campo_pai]
+        g = self.grade
+        arq, fora = H.gravar(destino / f"{base}.hyp", p.objetivos_imrt, p.prescricao.estrutura_alvo,
+                             p.prescricao.dose_total_gy, p.prescricao.fracoes, self.isocentro, feixes, corpo,
+                             grade_mm=round(abs(float(g.x[1] - g.x[0])), 1))
+        if fora:
+            self.avisos = list(self.avisos or []) + [
+                f"Monaco (.hyp): {len(fora)} objetivo(s) de DVH/paralelo não entraram no arquivo "
+                f"({', '.join(sorted({str(o.get('estrutura')) for o in fora}))}); estão no CSV para digitar"]
+        return [arq]
 
     def enviar_dicom(self, arquivos: list[str], host: str, porta: int, ae_destino: str, ae_local: str = "TPS") -> dict:
         from pynetdicom import AE, StoragePresentationContexts

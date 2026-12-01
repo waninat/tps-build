@@ -68,3 +68,25 @@ def test_padroes_e_pedido():
     o = PS.opcoes_otimizacao("eclipse", {"niveis": 6, "um_min": None})
     assert o["niveis"] == 6 and o["um_min"] == 3.0
     assert PS.convencoes_exportacao("eclipse")["rotulo_max"] == 13
+
+
+def test_hyp_do_monaco_tem_a_estrutura_do_arquivo_do_monaco(tmp_path):
+    """Prescrição IMRT (.hyp) para reotimizar no Monaco: só funções de código confirmado; o resto fica de fora. SRS-EXP-032."""
+    from tps.exportacao import hyp_monaco as H
+    objs = [{"estrutura": "PTV50", "tipo": "alvo", "dose_gy": 50}, {"estrutura": "BEXIGA", "tipo": "serial", "dose_gy": 38, "volume_pct": 10},
+            {"estrutura": "RETO", "tipo": "media", "dose_gy": 30}, {"estrutura": "RETO", "tipo": "dvh", "dose_gy": 40, "volume_pct": 70},
+            {"estrutura": "FEMUR", "tipo": "max", "dose_gy": 45, "restrito": True}]
+    arq, fora = H.gravar(tmp_path / "P.hyp", objs, "PTV50", 50, 25, [-11.5, -33.8, 3.3],
+                         [{"descricao": "ARCO1", "gantry": 181, "arco_graus": 358, "colimador": 0, "mesa": 0}], "Body")
+    assert [o["tipo"] for o in fora] == ["dvh"]
+    bruto = arq.read_bytes()
+    assert b"\r\n" in bruto and b"\n" not in bruto.replace(b"\r\n", b"")
+    L = bruto.decode("latin-1").split("\r\n")
+    assert L[0] == H.CABECALHO and L[1] == "!LAYERING" and L[2] == "    PTV50:T" and "    Body" in L
+    tipos = [x.strip()[5:] for x in L if x.strip().startswith("type=")]
+    assert tipos == ["qp", "o_q", "se", "se", "mxd", "o_q", "mxd", "mxd"]          # PTV, bexiga, reto, fêmur, corpo
+    assert L.count("!VOIDEF") == 5 and L.count("    !COSTFUNCTION") == 8
+    assert "        isoconstraint=38" in L and "        exponent=10" in L and "        thresholddose=53.5" in L
+    assert "!FRACTIONS    25" in L and "!PRESCRIPTION    50" in L and "        arc=358" in L
+    assert "!ISOCENTRE    coordinate=-11.5, 3.3, 33.8" in L                         # Monaco: (x, z, −y) do DICOM
+    assert L.count("!END") == 9 and L.count("    !END") == 8 + 1      # blocos de nível 0; funções + feixe
