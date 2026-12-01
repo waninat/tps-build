@@ -32,7 +32,7 @@ from tps.planejamento.ajuste_mlc import (Margem, OpcoesAjuste, RasterBEV, ajusta
                                         grade_bev, raster_da_abertura)
 from tps.planejamento.conformacao import Colimacao
 from tps.planejamento.modelo import Plano
-from tps.planejamento.otimizacao3d import indice_homogeneidade
+from tps.planejamento.otimizacao3d import caminho_dos_feixes, indice_homogeneidade
 
 
 @dataclass
@@ -79,9 +79,11 @@ def _otimizar(A_alvo, oars_amostras, A_quente, A_anel, w0, lb, rx_fx, frac, reg=
         g -= 600 * A_alvo.T @ sub * escala / len(d)
         if A_quente is not None and len(A_quente):
             dq = A_quente @ w * escala
-            e = np.clip(dq - 1.05, 0, None)
-            f += np.mean(e ** 2) * 2
-            g += 4 * A_quente.T @ e * escala / len(dq)
+            # nada fora do alvo acima de 103%: pesa como a cobertura (proteger um órgão não pode criar ponto quente
+            # na entrada dos campos que sobram)
+            e = np.clip(dq - 1.03, 0, None)
+            f += 300 * np.mean(e ** 2)
+            g += 600 * A_quente.T @ e * escala / len(dq)
         if A_anel is not None and len(A_anel):
             da = A_anel @ w * escala
             e = np.clip(da - 0.90, 0, None)
@@ -187,6 +189,8 @@ def proteger_oars(plano: Plano, grade: calculo.GradeDose, doses_um: dict, alvo: 
     interior = binary_erosion(corpo, iterations=2)
     mu_inicial = {c.nome: float(c.mu or 0.0) for c in principais}   # o piso do campo principal não encolhe a cada volta
     d98_0 = float(np.percentile(d0[alvo], 2)) / rx
+    fora = interior & ~alvo
+    fora_0 = float(d0[fora].max()) / rx if fora.any() else 0.0      # dose máxima fora do alvo antes da proteção
     campos0, doses0 = list(plano.campos), dict(doses_um)
     pesos0 = {c.nome: (c.peso, c.mu) for c in plano.campos}
     prio0 = [o.prioridade for o in objetivos]
@@ -204,10 +208,9 @@ def proteger_oars(plano: Plano, grade: calculo.GradeDose, doses_um: dict, alvo: 
         for _ in range(4):
             nomes = [c.nome for c in plano.campos]
             principal = np.array([c.campo_pai is None for c in plano.campos])
-            soma = sum(doses_um[n] for n in nomes)
             A_alvo = _matriz(doses_um, nomes, _amostra(alvo, 12000, rng))
-            quente = interior & ~alvo & (soma > np.percentile(soma[alvo], 60))
-            A_q = _matriz(doses_um, nomes, _amostra(quente, 6000, rng))
+            quente = caminho_dos_feixes(doses_um, nomes, alvo, interior)
+            A_q = _matriz(doses_um, nomes, _amostra(quente, 15000, rng))
             oa = [(o, _matriz(doses_um, nomes, _amostra(o.mascara & ~alvo, 5000, rng))) for o in objetivos
                   if (o.mascara & ~alvo).any()]
             w0 = np.array([c.mu if c.campo_pai is None else 0.0 for c in plano.campos], float)
@@ -229,7 +232,8 @@ def proteger_oars(plano: Plano, grade: calculo.GradeDose, doses_um: dict, alvo: 
                     c.peso = c.mu
         d = calculo.normalizar(plano, doses_um, grade, alvo)
         return (indice_homogeneidade(d, alvo), float(np.percentile(d[alvo], 2)) / rx, list(plano.campos),
-                dict(doses_um), {c.nome: (c.peso, c.mu) for c in plano.campos}, d)
+                dict(doses_um), {c.nome: (c.peso, c.mu) for c in plano.campos}, d,
+                float(d[fora].max()) / rx if fora.any() else 0.0)
 
     # a cobertura do alvo não se troca por órgão: se a homogeneidade ou o D98 pioram além da tolerância, as
     # prioridades dos órgãos caem (½, ¼, 1/10) até o plano voltar à tolerância; fica a 1ª rodada aceitável
@@ -237,13 +241,13 @@ def proteger_oars(plano: Plano, grade: calculo.GradeDose, doses_um: dict, alvo: 
     for escala in (1.0, 0.5, 0.25, 0.1):
         r = rodada(escala)
         tentativas.append((escala, r))
-        if r[0] <= hi0 + tol_hi and r[1] >= min(d98_0, 0.95) - tol_d98:
+        if r[0] <= hi0 + tol_hi and r[1] >= min(d98_0, 0.95) - tol_d98 and r[6] <= max(1.07, fora_0 + 0.02):
             break
     else:
-        escala, r = min(tentativas, key=lambda t: t[1][0])
+        escala, r = min(tentativas, key=lambda t: t[1][0] + max(0.0, t[1][6] - 1.07))
     for o, p0 in zip(objetivos, prio0):
         o.prioridade = p0
-    hi1, d98_1, campos_r, doses_r, pesos_r, d = r
+    hi1, d98_1, campos_r, doses_r, pesos_r, d, fora_1 = r
     plano.campos[:] = campos_r
     doses_um.clear()
     doses_um.update(doses_r)
@@ -256,6 +260,9 @@ def proteger_oars(plano: Plano, grade: calculo.GradeDose, doses_um: dict, alvo: 
     if escala < 1.0:
         avisos.append(f"Prioridade dos órgãos reduzida a {escala:g}× para manter a cobertura do alvo "
                       f"(D98 {100 * d98_0:.1f}% → {100 * d98_1:.1f}% da prescrição)")
+    if fora_1 > max(1.07, fora_0 + 0.02):
+        avisos.append(f"ATENÇÃO: a proteção dos órgãos deixou {100 * fora_1:.0f}% da prescrição fora do alvo (entrada "
+                      "dos campos); afrouxe o objetivo ou acrescente campos")
     if hi1 > hi0 + tol_hi:
         avisos.append(f"A proteção dos órgãos piorou a homogeneidade do alvo (HI {hi0:.3f} → {hi1:.3f}); "
                       "baixe a prioridade ou afrouxe o objetivo")

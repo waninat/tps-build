@@ -96,7 +96,8 @@ FERRAMENTAS = [
     {"name": "criar_campos", "description": "Cria/substitui os campos do plano atual. tecnica: '3D' (gantries: lista "
      "de ângulos, ex. [0,90,180,270]; conformados ao alvo com margem_mm e blindagens), 'modelo' (modelo 3D do sítio: "
      "use o id de listar_opcoes; refaz o plano com a prescrição dele), 'IMRT' (n campos equiespaçados), 'VMAT' "
-     "(n_arcos) ou 'DCA' (arco conformacional).",
+     "(n_arcos, colimador: o mesmo em todos os arcos; para mais homogeneidade prefira qualidade 'alta' em "
+     "otimizar_modulado a criar arcos à mão) ou 'DCA' (arco conformacional).",
      "input_schema": _esquema({"tecnica": {"type": "string", "enum": ["3D", "modelo", "IMRT", "VMAT", "DCA"]},
                                "gantries": {"type": "array", "items": _NUM}, "colimador": _NUM,
                                "margem_mm": _NUM, "blindagens": {"type": "array", "items": _esquema(
@@ -112,10 +113,15 @@ FERRAMENTAS = [
          "volume_pct": {"type": ["number", "null"]}, "peso": _NUM, "restrito": {"type": "boolean"}},
          ["estrutura", "tipo", "dose_gy"])}}, ["objetivos"])},
     {"name": "otimizar_modulado", "description": "Roda a otimização IMRT (campos estáticos) ou VMAT (arcos) com os "
-     "objetivos atuais e calcula a dose. Demora minutos.",
+     "objetivos atuais e calcula a dose. Demora minutos. No VMAT a homogeneidade do alvo NÃO se ajusta por objetivos "
+     "de máximo: quem manda é heterogeneidade_pct (D2/D98 − 1 pretendido; padrão 10, use 7.5 ou 5 para baixar D2/V107 "
+     "ao custo de mais dose nos órgãos) e qualidade ('padrao' 1 arco; 'alta' 2 passadas com o mesmo colimador, mais "
+     "homogêneo e ~25% mais tempo de entrega; 'simples'). reotimizar=true parte dos arcos atuais (mais rápido).",
      "input_schema": _esquema({"tecnica": {"type": "string", "enum": ["IMRT", "VMAT"]},
                                "niveis": {"type": "integer"}, "um_min": _NUM, "area_min_cm2": _NUM,
-                               "peso_nto": _NUM, "iteracoes": {"type": "integer"}}, ["tecnica"])},
+                               "peso_nto": _NUM, "iteracoes": {"type": "integer"},
+                               "heterogeneidade_pct": _NUM, "reotimizar": {"type": "boolean"},
+                               "qualidade": {"type": "string", "enum": ["simples", "padrao", "alta"]}}, ["tecnica"])},
     {"name": "calcular", "description": "Calcula a dose do plano 3D. Opções: otimizar_pesos, field_in_field, "
      "compensador {niveis}, proteger_oars {oars: [{estrutura, metrica: Dmean|Dmax|V, valor, prioridade}], "
      "subcampos, margem_mm}.",
@@ -437,8 +443,13 @@ class Ferramentas:
                           colimador=float(e.get("colimador") or 0.0))
         elif tec in ("VMAT", "DCA"):
             f = s.campos_vmat if tec == "VMAT" else s.campos_dca
-            f(n_arcos=int(e.get("n_arcos") or (2 if tec == "VMAT" else 1)), alvo=alvo,
-              margem_mm=float(e.get("margem_mm") or 5.0))
+            n_arcos = int(e.get("n_arcos") or 1)
+            if tec == "VMAT":                           # o colimador pedido vale para todos os arcos
+                col = e.get("colimador")
+                f(n_arcos=n_arcos, alvo=alvo, margem_mm=float(e.get("margem_mm") or 5.0),
+                  colimadores=[float(col)] * n_arcos if col is not None else None)
+            else:
+                f(n_arcos=n_arcos, alvo=alvo, margem_mm=float(e.get("margem_mm") or 5.0))
         else:
             gs = [float(g) for g in (e.get("gantries") or [0, 90, 180, 270])]
             for c in [c for c in s.plano.campos if c.campo_pai is None]:
@@ -483,7 +494,8 @@ class Ferramentas:
         if not p.objetivos_imrt:
             return {"erro": "sem objetivos: use definir_objetivos"}
         corpo = {"objetivos": p.objetivos_imrt, "perfil": getattr(p, "perfil", "tps"),
-                 **{k: e[k] for k in ("niveis", "um_min", "area_min_cm2", "peso_nto", "iteracoes") if e.get(k)}}
+                 **{k: e[k] for k in ("niveis", "um_min", "area_min_cm2", "peso_nto", "iteracoes",
+                                          "heterogeneidade_pct", "qualidade", "reotimizar") if e.get(k)}}
         self.s.calcular({"vmat" if tec == "VMAT" else "imrt": corpo})
         return {"ok": True, **self._curto()}
 

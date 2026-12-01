@@ -108,7 +108,7 @@
   <span id="wl-txt" class="pequeno-txt"></span>
   <span class="sep"></span>
   <label class="check ferr-l"><input type="checkbox" id="t-iso" checked> isodoses</label>
-  <label class="check ferr-l" title="bordas, secção e entrada dos campos nos cortes"><input type="checkbox" id="t-feixes" checked> campos</label>
+  <label class="check ferr-l" title="bordas, secção e entrada dos campos nos cortes"><input type="checkbox" id="t-feixes" checked> campos nos cortes</label>
   <label class="ferr-l" title="estruturas só delineadas ou sólidas (com transparência), nos cortes e no BEV">Estr.<select id="est-modo"><option value="contorno">contorno</option><option value="solido">sólido</option></select></label>
   <label class="ferr-l oculto" id="est-transp-l" title="transparência das estruturas sólidas">transp.<input type="range" id="est-transp" min="0" max="100" step="5" value="60" style="width:70px"><span id="est-transp-t" class="pequeno-txt">60%</span></label>
   <span class="sep"></span>
@@ -373,7 +373,8 @@
 <div class="divisor dh" data-div="doca" title="arraste para mudar a altura do painel de campos"></div>
 <section id="doca">
   <div class="doca-topo">
-    <button class="doca-aba ativa" data-doca="campos" title="tabela dos campos e, ao lado, o editor de feixes (arranjos, campo, bolus, setup)">Campos e feixes</button>
+    <button class="doca-aba ativa" data-doca="campos" title="tabela com todos os campos do plano">Campos</button>
+    <button class="doca-aba" data-doca="feixes" title="criar e editar feixes: arranjos, campo selecionado, bolus, setup">Editar feixes</button>
     <button class="doca-aba" data-doca="presc" title="máquina, prescrição, normalização, isocentro e referência">Prescrição</button>
     <button class="doca-aba" data-doca="avisos">Avisos <span id="doca-n-avisos" class="pequeno-txt"></span></button>
     <span id="doca-resumo" class="pequeno-txt"></span>
@@ -383,12 +384,13 @@
   <div class="doca-corpo" id="doca-campos">
     <div class="doca-tabela">
     <table id="tab-campos-doca" class="tab-doca"><thead><tr>
-      <th>Campo</th><th>Tipo</th><th>MV</th><th>Gantry</th><th>Col.</th><th>Mesa</th>
+      <th title="mostrar/ocultar o campo nos cortes">👁</th><th>Campo</th><th>Tipo</th><th>MV</th><th>Gantry</th><th>Col.</th><th>Mesa</th>
       <th title="mandíbula X1 (mm no isocentro)">X1</th><th title="mandíbula X2">X2</th><th title="mandíbula Y1">Y1</th><th title="mandíbula Y2">Y2</th>
       <th>Peso</th><th>UM</th><th title="distância fonte–pele no eixo">SSD</th><th title="segmentos (estático) ou pontos de controle (arco)">Seg.</th>
       <th>Alvo / margem</th><th>Blindagens</th></tr></thead><tbody></tbody></table>
     </div>
-    <div class="divisor dv doca-div" title="editor de feixes"></div>
+  </div>
+  <div class="doca-corpo oculto" id="doca-feixes">
 <div id="sec-campos" class="doca-form">
     <div class="modelos">
       <span>Arranjos:</span>

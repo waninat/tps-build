@@ -28,11 +28,27 @@ def _amostra(mask: np.ndarray, n_max: int, rng) -> np.ndarray:
     return idx
 
 
+def caminho_dos_feixes(doses_um: dict[str, np.ndarray], nomes: list[str], alvo: np.ndarray, regiao: np.ndarray,
+                       limiar: float = 0.6) -> np.ndarray:
+    """Voxels fora do alvo onde algum campo, sozinho, dá pelo menos `limiar` da dose que ele dá no alvo: a entrada e
+    o caminho de cada feixe. É ali que aparece o ponto quente quando a otimização concentra o peso em poucos campos
+    (a amostra antiga, "soma dos campos acima da mediana do alvo", não via a entrada de um campo isolado)."""
+    pior = np.zeros(alvo.shape, np.float32)
+    for n in nomes:
+        d = doses_um[n]
+        ref = float(d[alvo].mean()) if alvo.any() else 0.0
+        if ref > 0:
+            np.maximum(pior, d / ref, out=pior)
+    return regiao & ~alvo & (pior >= limiar)
+
+
 def otimizar_pesos(doses_um: dict[str, np.ndarray], alvo: np.ndarray, oars: list[tuple] | None = None,
-                   peso_min_rel: float = 0.05, n_max: int = 20000, semente: int = 0) -> dict[str, float]:
+                   peso_min_rel: float = 0.05, n_max: int = 20000, semente: int = 0,
+                   corpo: np.ndarray | None = None, max_fora: float = 1.03) -> dict[str, float]:
     """Pesos (soma = nº de campos) que minimizam a variância relativa da dose no alvo.
 
     oars: [(máscara, importância)] — acrescenta a dose média do órgão (relativa à do alvo) × importância ao custo.
+    corpo: com ele, nada fora do alvo passa de `max_fora` × a dose média do alvo (entrada dos feixes).
     """
     rng = np.random.default_rng(semente)
     nomes = list(doses_um)
@@ -58,6 +74,22 @@ def otimizar_pesos(doses_um: dict[str, np.ndarray], alvo: np.ndarray, oars: list
     if (w < piso).any():                               # nenhum campo some: reimpõe o mínimo e re-otimiza
         r = lsq_linear(M, y, bounds=(np.full(len(nomes), piso), np.inf))
         w = r.x
+    if corpo is not None:
+        # ponto quente fora do alvo: as linhas dos voxels que passam do limite entram no problema (conjunto ativo)
+        iq = _amostra(caminho_dos_feixes(doses_um, nomes, alvo, corpo), 20000, rng)
+        if len(iq):
+            Q = np.column_stack([doses_um[n].ravel()[iq] for n in nomes]) / escala
+            media = A.mean(axis=0)
+            ativos = np.zeros(len(iq), bool)
+            kq = 5.0 / np.sqrt(len(idx))               # cada voxel quente pesa como 25 voxels do alvo
+            for _ in range(8):
+                novos = (Q @ w > max_fora * float(media @ w)) & ~ativos
+                if not novos.any():
+                    break
+                ativos |= novos
+                Mq = np.vstack([M, kq * (Q[ativos] - max_fora * media[None, :])])
+                yq = np.concatenate([y, np.zeros(int(ativos.sum()))])
+                w = lsq_linear(Mq, yq, bounds=(np.full(len(nomes), piso), np.inf)).x
     w = w / w.sum() * len(nomes)
     return {n: float(v) for n, v in zip(nomes, w)}
 
@@ -249,18 +281,29 @@ def _reotimizar(plano, doses_um, grade, alvo, regiao, rx, um_min, avisos, pesos_
         principal = np.array([c.campo_pai is None for c in plano.campos])
         rng = np.random.default_rng(0)
         ia = _amostra(alvo, 15000, rng)
-        soma = sum(doses_um[n] for n in nomes)
-        iq = _amostra(regiao & ~alvo & (soma > np.percentile(soma[alvo], 50)), 5000, rng)
+        iq = _amostra(caminho_dos_feixes(doses_um, nomes, alvo, regiao), 8000, rng)
         A = np.column_stack([doses_um[n].ravel()[np.r_[ia, iq]] for n in nomes])
         A /= A.mean()
         y = np.ones(A.shape[0])
         w_ref = np.array([pesos_ref.get(c.nome, 0.0) for c in plano.campos])   # pesos dos principais antes do FiF
         esc = float(np.dot(A @ w_ref, y) / np.dot(A @ w_ref, A @ w_ref))   # escala dos principais sozinhos
         lb = np.where(principal, frac_principal * esc * w_ref, 0.0)
-        r = lsq_linear(A, y, bounds=(lb, np.inf))
+        # fora do alvo o que conta é não passar da prescrição (não "chegar a 100%"): esses voxels só entram no
+        # ajuste quando estão acima de 100%; os do alvo entram sempre
+        pesos_l = np.ones(A.shape[0])
+        pesos_l[len(ia):] = 0.0
+        r = lsq_linear(A * pesos_l[:, None], y * pesos_l, bounds=(lb, np.inf))
+        for _ in range(4):
+            rel = A @ r.x
+            rel = rel / np.mean(rel[:len(ia)])
+            fora_q = np.zeros(A.shape[0], bool)
+            fora_q[len(ia):] = rel[len(ia):] > 1.0
+            if not (fora_q & (pesos_l == 0)).any():
+                break
+            pesos_l = np.where(fora_q & (pesos_l == 0), 3.0, pesos_l)
+            r = lsq_linear(A * pesos_l[:, None], y * pesos_l, bounds=(lb, np.inf))
         # mínimos quadrados reponderados: pontos quentes (> 103%) pesam mais, para não trocar homogeneidade média
         # por picos locais (a largura de 1 cm do MLCi cria degraus nos sub-campos)
-        pesos_l = np.ones(A.shape[0])
         for _ in range(3):
             rel = A @ r.x
             rel = rel / np.mean(rel[:len(ia)])

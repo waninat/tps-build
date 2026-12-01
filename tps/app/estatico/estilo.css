@@ -412,13 +412,7 @@ button.ligado { background: var(--acento2); border-color: var(--acento2); color:
 
 /* 0.9.15: prescrição e feixes no painel de baixo, aprovação em gaveta, visual por estrutura */
 #doca { height: var(--doca, 250px); }
-#doca-campos:not(.oculto) { display: flex; overflow: hidden; }
-#doca-campos .doca-tabela { flex: 1 1 52%; min-width: 320px; overflow: auto; }
-#doca-campos .doca-div { flex: none; width: 5px; cursor: default; border-left: 1px solid var(--borda); }
-.doca-form { column-width: 250px; column-gap: 18px; column-fill: auto; height: 100%; overflow-x: auto; overflow-y: hidden;
-  padding: 8px 12px; box-sizing: border-box; font-size: 12px; }
-#doca-campos .doca-form { flex: 1 1 44%; min-width: 300px; column-width: 190px; column-gap: 14px; }
-#doca-campos .doca-tabela { flex-basis: 56%; }
+.doca-form { column-width: 250px; column-gap: 18px; padding: 8px 12px; box-sizing: border-box; font-size: 12px; }
 .doca-form > *, .doca-form fieldset > *, .doca-form details { break-inside: avoid; }
 .doca-form fieldset { display: contents; }
 .doca-form label, .doca-form .linha2, .doca-form .linha3, .doca-form .botoes, .doca-form .modelos, .doca-form details,
@@ -437,3 +431,11 @@ button.ligado { background: var(--acento2); border-color: var(--acento2); color:
 .vis-est { border: 1px solid var(--borda); border-radius: 6px; margin: 0 0 8px; padding: 6px 10px; }
 #ocupado .ocupado-botoes { display: flex; gap: 8px; margin-top: 14px; }
 #ocupado { flex-direction: column; }
+
+/* 0.9.16: lista de pacientes em dois passos */
+.tabela-pac tr.pac-linha { cursor: pointer; }
+.tabela-pac tr.pac-linha:hover td { background: var(--painel2); }
+.pac-item { display: flex; align-items: center; gap: 10px; margin: 4px 0; }
+.pac-item button { min-width: 190px; text-align: left; }
+.tab-doca button.olho { padding: 0 4px; opacity: .35; border-color: transparent; background: transparent; }
+.tab-doca button.olho.ligado { opacity: 1; }

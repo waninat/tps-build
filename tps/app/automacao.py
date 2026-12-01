@@ -841,7 +841,7 @@ def _fazer_plano(s, gr: dict, sit: str, tec: str, pc: dict, rotulo: str | None =
             ini, fim = (295.0, 135.0) if lado == "E" else (225.0, 65.0)
             s.campos_vmat(n_arcos=2, inicio=ini, fim=fim, alvo=conf)
         else:
-            s.campos_vmat(n_arcos=2 if tentativa >= 2 else 1, alvo=conf)    # 1 arco em janela deslizante: o melhor em 4 min
+            s.campos_vmat(n_arcos=1, alvo=conf)         # as passadas do método de alta qualidade saem na otimização
     else:
         s.campos_imrt(9 if tentativa >= 2 else 7, alvo=conf)
     texto = (f"{sit.replace('_', ' ')}; {p0['dose_gy']:g} Gy em {p0['fracoes']} frações; alvos: "
@@ -872,7 +872,18 @@ def _fazer_plano(s, gr: dict, sit: str, tec: str, pc: dict, rotulo: str | None =
         avisos.append(f"Tentativa {tentativa + 1}: objetivos reforçados ({', '.join(corr) or 'refino'})")
     avisos += [f"Assistente ({r.get('motor', 'regras')}): {a}" for a in (r.get("avisos") or [])]
     chave = "vmat" if tec == "VMAT" else "imrt"
-    s.calcular({chave: {"objetivos": objs, "perfil": pc.get("perfil", "tps")}})
+    op = {"objetivos": objs, "perfil": pc.get("perfil", "tps")}
+    if tec == "VMAT":
+        # a homogeneidade do alvo vem da heterogeneidade pretendida e do método, não de objetivos de máximo: 7,5% de
+        # partida; se a tentativa anterior ficou quente, 2 passadas (alta qualidade) e 5%
+        op["heterogeneidade_pct"] = float(pc.get("heterogeneidade_pct", 7.5))
+        if tentativa and "ponto quente" in corr:
+            op["qualidade"] = "alta"
+            if tentativa >= 2:
+                op["heterogeneidade_pct"] = min(op["heterogeneidade_pct"], 5.0)
+            avisos.append(f"Tentativa {tentativa + 1}: método de alta qualidade (2 passadas), heterogeneidade "
+                          f"{op['heterogeneidade_pct']:g}%")
+    s.calcular({chave: op})
     avisos += list(s.avisos or [])
     return avisos
 

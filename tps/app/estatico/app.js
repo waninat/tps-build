@@ -5,7 +5,7 @@ const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
 const E = {
   sid: null, resumo: null, info: null,
-  idx: { axial: 0, coronal: 0, sagital: 0 }, cruz: null,
+  idx: { axial: 0, coronal: 0, sagital: 0 }, cruz: null, camposOcultos: {},
   wl: { janela: 400, nivel: 40 },
   imgs: {}, sobre: {}, campoSel: null, bev: null, bevSeg: 0, drrImg: null,
   ocultas: new Set(), dvh: null, arrasto: null, token: null, usuario: null,
@@ -866,6 +866,7 @@ function listarCamposDoca() {
     const marg = m == null ? "" : typeof m === "object" ? `${m.x1}/${m.x2}/${m.y1}/${m.y2} mm` : `${m} mm`;
     const bl = (sp.blindagens || []).map(b => `${b.nome}${b.margem ? ` +${b.margem}` : ""}`).join(", ");
     return `<tr data-campo="${esc(c.nome)}" class="${c.campo_pai ? "sub" : ""} ${c.nome === E.campoSel ? "sel" : ""}">
+      <td><button class="pequeno olho ${E.camposOcultos[c.nome] ? "" : "ligado"}" data-olho="${esc(c.nome)}" title="mostrar/ocultar este campo nos cortes">👁</button></td>
       <td>${esc(c.nome)}</td><td>${tipo(c)}</td><td>${f(c.energia_mv, 0)}</td>
       <td>${c.arco_fim != null ? `${f(c.gantry, 0)}→${f(c.arco_fim, 0)} ${c.sentido || ""}` : f(c.gantry, 0)}</td>
       <td>${f(c.colimador, 0)}</td><td>${f(c.mesa, 0)}</td>
@@ -881,6 +882,10 @@ function listarCamposDoca() {
     if (!c.campo_pai) preencherForm(c);
     listarCampos(); $("#bev-campo").value = c.nome; carregarBev(c.nome).catch(e => aviso(e.message));
   });
+  $$("#tab-campos-doca [data-olho]").forEach(b => b.onclick = (ev) => { ev.stopPropagation();
+    const n = b.dataset.olho; if (E.camposOcultos[n]) delete E.camposOcultos[n]; else E.camposOcultos[n] = true;
+    b.classList.toggle("ligado", !E.camposOcultos[n]); desenharTudo(); });
+  $$("#tab-campos-doca tbody tr").forEach(tr => tr.ondblclick = () => abaDoca("feixes"));   // dois cliques: editar o campo
   const av = (E.resumo && E.resumo.avisos) || [];
   $("#doca-n-avisos").textContent = av.length ? `(${av.length})` : "";
   $("#lista-avisos-doca").innerHTML = av.map(a => `<li>${esc(a)}</li>`).join("") || `<li class="pequeno-txt">sem avisos</li>`;
@@ -1198,6 +1203,18 @@ function eixo(k) { const [a, b, n] = E.resumo.ct[k]; return { a, b, n, d: n > 1 
 function posDoIdx(vista, i) { const e = eixo(EIXO_IDX[vista]); return e.a + i * e.d; }
 function idxDaPos(vista, mm) { const e = eixo(EIXO_IDX[vista]); return Math.max(0, Math.min(e.n - 1, Math.round((mm - e.a) / e.d))); }
 
+const COR_VISTA = { axial: "#ffd84d", coronal: "#5fe08a", sagital: "#ff7ad1" };
+function linhasRef(vista) {                    // posição dos outros dois cortes nesta vista
+  if (!E.resumo || !E.resumo.ct) return [];
+  const V = VISTAS[vista];
+  return Object.keys(VISTAS).filter(o => o !== vista).map(o => ({ outra: o, horizontal: EIXO_IDX[o] === V.v, mm: posDoIdx(o, E.idx[o]) }))
+    .filter(L => L.horizontal || EIXO_IDX[L.outra] === V.h);
+}
+function linhaRefPerto(vista, ev) {            // linha de referência a menos de 6 px do cursor
+  const cv = $(`#v-${vista} canvas`), r = cv.getBoundingClientRect(), T = transf(vista, r.width, r.height);
+  const x = ev.clientX - r.left, y = ev.clientY - r.top;
+  return linhasRef(vista).find(L => Math.abs((L.horizontal ? T.px(0, L.mm)[1] - y : T.px(L.mm, 0)[0] - x)) <= 6) || null;
+}
 function mudarCorte(vista, d) {
   if (!E.resumo) return;
   const n = eixo(EIXO_IDX[vista]).n;
@@ -1227,6 +1244,7 @@ function carregarCorte(vista) {
   }
   carregarSobreVista(vista);
   desenharCorte(vista);
+  for (const o of Object.keys(VISTAS)) if (o !== vista) desenharCorte(o);     // a linha deste corte nas outras vistas
   if (E.bev && $("#t-bev-cortes") && $("#t-bev-cortes").checked) desenharBev();
 }
 function carregarSobre() { for (const v of Object.keys(VISTAS)) carregarSobreVista(v); }
@@ -1337,6 +1355,7 @@ function desenharCorte(vista) {
     if (!$("#t-feixes") || $("#t-feixes").checked) {
       g.setLineDash([5, 4]);
       for (const f of sob.feixes || []) {
+        if (E.camposOcultos[f.nome] || (f.pai && E.camposOcultos[f.pai])) continue;
         const sel = f.nome === E.campoSel;
         g.strokeStyle = sel ? "#ffd84d" : "rgba(120,200,255,.75)"; g.lineWidth = 1;
         for (const b of f.bordas) linha(b, false);
@@ -1363,11 +1382,20 @@ function desenharCorte(vista) {
     g.strokeStyle = "#ff4d4d"; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, 5, 0, 2 * Math.PI);
     g.moveTo(x - 9, y); g.lineTo(x + 9, y); g.moveTo(x, y - 9); g.lineTo(x, y + 9); g.stroke();
   }
-  if (E.cruz) {
+  for (const L of linhasRef(vista)) {                      // onde estão os outros cortes; a alça arrasta o corte
+    const p = L.horizontal ? T.px(0, L.mm)[1] : T.px(L.mm, 0)[0], cor = COR_VISTA[L.outra];
+    g.strokeStyle = cor; g.globalAlpha = .55; g.lineWidth = 1; g.beginPath();
+    if (L.horizontal) { g.moveTo(0, p); g.lineTo(w, p); } else { g.moveTo(p, 0); g.lineTo(p, h); }
+    g.stroke(); g.globalAlpha = 1; g.fillStyle = cor; g.beginPath();
+    if (L.horizontal) { g.moveTo(w - 2, p - 8); g.lineTo(w - 9, p - 2); g.lineTo(w - 9 + 14, p - 2); g.moveTo(w - 2, p + 8); g.lineTo(w - 9, p + 2); g.lineTo(w + 5, p + 2); }
+    else { g.moveTo(p - 8, h - 2); g.lineTo(p - 2, h - 9); g.lineTo(p - 2, h + 5); g.moveTo(p + 8, h - 2); g.lineTo(p + 2, h - 9); g.lineTo(p + 2, h + 5); }
+    g.fill();
+  }
+  if (E.cruz) {                                             // ponto clicado (leitura de dose, isocentro, referência)
     const V = VISTAS[vista], k = { x: 0, y: 1, z: 2 };
     const [x, y] = T.px(E.cruz[k[V.h]], E.cruz[k[V.v]]);
-    g.strokeStyle = "rgba(255,230,0,.5)"; g.lineWidth = 1; g.beginPath();
-    g.moveTo(x, 0); g.lineTo(x, h); g.moveTo(0, y); g.lineTo(w, y); g.stroke();
+    g.strokeStyle = "rgba(255,230,0,.9)"; g.lineWidth = 1; g.beginPath();
+    g.moveTo(x - 7, y); g.lineTo(x - 2, y); g.moveTo(x + 2, y); g.lineTo(x + 7, y); g.moveTo(x, y - 7); g.lineTo(x, y - 2); g.moveTo(x, y + 2); g.lineTo(x, y + 7); g.stroke();
   }
   if (vista === "axial") desenharContornoPreview(g, T);
   desenharRegua(g, T, vista);
@@ -1826,7 +1854,7 @@ const WL_PRESETS = [["Tecidos moles", 400, 40], ["Abdome / pelve", 350, 40], ["M
   ["Osso", 1800, 400], ["Cérebro", 80, 40], ["Cabeça e pescoço", 350, 60], ["Fígado", 160, 60], ["Mama / parede", 500, 20],
   ["Larga", 2000, 0]];
 const ABAS_E = { caso: "sec-caso", otim: "sec-calc" };
-const ABAS_DOCA = { plano: "presc", campos: "campos" };     // prescrição e feixes ficam no painel de baixo
+const ABAS_DOCA = { plano: "presc", campos: "feixes" };     // prescrição e feixes ficam no painel de baixo
 const COR_ABS = ["#00ffff", "#ff66ff", "#ffff66", "#7dff7d", "#ff9933", "#ffffff", "#a0a0ff"];
 const esc = (t) => String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const guardar = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* ok */ } };
@@ -2322,7 +2350,7 @@ function ligarLayout() {
   E.salvarLayout = salvar;
   $$(".doca-aba").forEach(b => b.onclick = () => {
     $$(".doca-aba").forEach(x => x.classList.toggle("ativa", x === b));
-    for (const k of ["campos", "presc", "avisos"]) $("#doca-" + k).classList.toggle("oculto", b.dataset.doca !== k);
+    for (const k of ["campos", "feixes", "presc", "avisos"]) $("#doca-" + k).classList.toggle("oculto", b.dataset.doca !== k);
     $("#doca").classList.remove("recolhida"); salvar();
   });
   $("#doca-min").onclick = () => { $("#doca").classList.toggle("recolhida"); salvar(); setTimeout(desenharTudo, 30); };
@@ -2614,32 +2642,42 @@ async function fecharPaciente() {
   location.reload();
 }
 async function janelaPacientes() {
+  // 1º passo: só a lista de pacientes (ID e nome). 2º passo: o que abrir daquele paciente (TC ou plano).
   const lista = await api("GET", "/api/pacientes");
   const data = (t) => esc(String(t || "").replace("T", " ").slice(0, 16));
-  const linhas = lista.map((p, k) => `<tr data-pac="${esc((p.nome + " " + p.id).toLowerCase())}">
-    <td><b>${esc(p.nome || "(sem nome)")}</b><div class="pequeno-txt">${esc(p.id || "sem ID")} · ${data(p.atualizado)}</div></td>
-    <td>${p.tcs.map(t => `<div class="pac-tc"><button class="pequeno" data-abrir-caso="${esc(t.caso)}" title="abre a TC com as estruturas mais recentes">TC ${esc(/^\d{8}$/.test(t.data_tc || "") ? t.data_tc.slice(6) + "/" + t.data_tc.slice(4, 6) + "/" + t.data_tc.slice(0, 4) : (t.data_tc || ""))}</button>
-        <span class="pequeno-txt">${esc(t.caso)} · ${t.cortes ? t.cortes + " cortes · " : ""}${esc(t.estado || "")}${t.estruturas_aprovadas ? " · estruturas aprovadas" : ""}</span>
-        ${t.planos.map(x => `<div class="pac-plano">↳ <button class="pequeno" data-abrir-plano="${esc(t.caso)}" data-plano="${esc(x.rotulo)}" ${x.arquivo ? "" : "disabled"}>${esc(x.rotulo)}</button>
-          <span class="pequeno-txt">${esc(x.tecnica || "")} · ${esc(x.estado || "")}${x.hi != null ? ` · HI ${x.hi}` : ""}</span></div>`).join("")}</div>`).join("") || '<span class="pequeno-txt">sem TC no sistema</span>'}</td>
-    <td>${p.planos_salvos.map(x => `<div><button class="pequeno" data-abrir-salvo="${esc(x.arquivo)}">${esc(x.rotulo)}</button>
-        <span class="pequeno-txt">${esc(x.estado || "")} · ${data(x.atualizado)}</span></div>`).join("") || ""}</td></tr>`).join("");
-  const pr = modal("Pacientes", `<div class="linha-inline"><input id="pac-busca" placeholder="buscar por nome ou ID">
+  const dtc = (d) => /^\d{8}$/.test(d || "") ? d.slice(6) + "/" + d.slice(4, 6) + "/" + d.slice(0, 4) : (d || "");
+  const linhas = lista.map((p, k) => `<tr class="pac-linha" data-k="${k}" data-pac="${esc((p.nome + " " + p.id).toLowerCase())}">
+    <td>${esc(p.id || "sem ID")}</td><td><b>${esc(p.nome || "(sem nome)")}</b></td><td class="pequeno-txt">${data(p.atualizado)}</td></tr>`).join("");
+  const pr = modal("Pacientes", `<div id="pac-lista"><div class="linha-inline"><input id="pac-busca" placeholder="buscar por nome ou ID">
       <button id="pac-nova" class="pequeno" title="carregar uma TC nova (pasta com CT e RTSTRUCT)">＋ Carregar nova TC…</button></div>
-    ${lista.length ? `<table class="tabela-casos"><thead><tr><th>Paciente</th><th>TCs e planos automáticos</th><th>Planos salvos</th></tr></thead><tbody>${linhas}</tbody></table>`
-      : "<p>Nenhum paciente ainda. Carregue uma TC (pasta com CT e RTSTRUCT).</p>"}`, { ok: "Fechar", cancelar: false });
-  $("#modal .caixa").classList.add("larga");
+    ${lista.length ? `<table class="tabela-casos tabela-pac"><thead><tr><th>ID</th><th>Nome</th><th>Última alteração</th></tr></thead><tbody>${linhas}</tbody></table>`
+      : "<p>Nenhum paciente ainda. Carregue uma TC (pasta com CT e RTSTRUCT).</p>"}</div><div id="pac-itens" class="oculto"></div>`, { ok: "Fechar", cancelar: false });
   const fechar = () => { $("#modal-ok").click(); };
   $("#pac-busca").oninput = () => { const q = $("#pac-busca").value.trim().toLowerCase();
     $$("#modal-corpo tr[data-pac]").forEach(tr => tr.classList.toggle("oculto", !!q && !tr.dataset.pac.includes(q))); };
   $("#pac-nova").onclick = () => { fechar(); abaEsquerda("caso"); $(".aba[data-aba=ct]").click(); };
-  $$("#modal-corpo [data-abrir-caso]").forEach(b => b.onclick = () => tentar(async () => {
-    const r = await api("POST", `/api/casos/${encodeURIComponent(b.dataset.abrirCaso)}/abrir`, { voxel_mm: voxelPadrao() }, "Abrindo a TC…"); fechar(); await abrirCaso(r); }));
-  $$("#modal-corpo [data-abrir-plano]").forEach(b => b.onclick = () => tentar(async () => {
-    const r = await api("POST", `/api/casos/${encodeURIComponent(b.dataset.abrirPlano)}/abrir`, { plano: b.dataset.plano }, "Abrindo o plano…"); fechar(); await abrirCaso(r); }));
-  $$("#modal-corpo [data-abrir-salvo]").forEach(b => b.onclick = () => tentar(async () => {
-    const r = await api("POST", "/api/caso/abrir", { arquivo: b.dataset.abrirSalvo }, "Abrindo o plano…"); fechar(); await abrirCaso(r); }));
-  try { await pr; } finally { $("#modal .caixa").classList.remove("larga"); }
+  const itens = (p) => {
+    const tcs = p.tcs.map(t => `<div class="pac-item"><button data-abrir-caso="${esc(t.caso)}" title="abre a imagem com as estruturas mais recentes, sem plano">Abrir TC de ${esc(dtc(t.data_tc) || "data desconhecida")}</button>
+        <span class="pequeno-txt">${t.cortes ? t.cortes + " cortes · " : ""}${esc(t.estado || "")}${t.estruturas_aprovadas ? " · estruturas aprovadas" : ""}</span></div>`).join("");
+    const planos = p.tcs.flatMap(t => t.planos.map(x => `<div class="pac-item"><button data-abrir-plano="${esc(t.caso)}" data-plano="${esc(x.rotulo)}" ${x.arquivo ? "" : "disabled"}>${esc(x.rotulo)}</button>
+        <span class="pequeno-txt">automático · ${esc(x.tecnica || "")} · ${esc(x.estado || "")} · TC de ${esc(dtc(t.data_tc))}</span></div>`))
+      .concat(p.planos_salvos.map(x => `<div class="pac-item"><button data-abrir-salvo="${esc(x.arquivo)}">${esc(x.rotulo)}</button>
+        <span class="pequeno-txt">${esc(x.estado || "")} · salvo em ${data(x.atualizado)}</span></div>`)).join("");
+    $("#pac-itens").innerHTML = `<div class="linha-inline"><button id="pac-voltar" class="pequeno">← Pacientes</button>
+        <b>${esc(p.nome || "(sem nome)")}</b> <span class="pequeno-txt">ID ${esc(p.id || "—")}</span></div>
+      <h4>Imagens</h4>${tcs || '<p class="pequeno-txt">sem TC no sistema</p>'}
+      <h4>Planos</h4>${planos || '<p class="pequeno-txt">nenhum plano ainda</p>'}`;
+    $("#pac-lista").classList.add("oculto"); $("#pac-itens").classList.remove("oculto");
+    $("#pac-voltar").onclick = () => { $("#pac-itens").classList.add("oculto"); $("#pac-lista").classList.remove("oculto"); };
+    $$("#pac-itens [data-abrir-caso]").forEach(b => b.onclick = () => tentar(async () => {
+      const r = await api("POST", `/api/casos/${encodeURIComponent(b.dataset.abrirCaso)}/abrir`, { voxel_mm: voxelPadrao() }, "Abrindo a TC…"); fechar(); await abrirCaso(r); }));
+    $$("#pac-itens [data-abrir-plano]").forEach(b => b.onclick = () => tentar(async () => {
+      const r = await api("POST", `/api/casos/${encodeURIComponent(b.dataset.abrirPlano)}/abrir`, { plano: b.dataset.plano }, "Abrindo o plano…"); fechar(); await abrirCaso(r); }));
+    $$("#pac-itens [data-abrir-salvo]").forEach(b => b.onclick = () => tentar(async () => {
+      const r = await api("POST", "/api/caso/abrir", { arquivo: b.dataset.abrirSalvo }, "Abrindo o plano…"); fechar(); await abrirCaso(r); }));
+  };
+  $$("#modal-corpo tr.pac-linha").forEach(tr => tr.onclick = () => itens(lista[+tr.dataset.k]));
+  await pr;
 }
 async function planoAutomatico(tec) {
   const r = E.resumo;
@@ -2970,6 +3008,20 @@ function ligarVisualizador() {
     cv.addEventListener("mousedown", (ev) => {
       if (ev.button !== 0 || !E.resumo || !E.resumo.ct) return;
       const pan = ev.ctrlKey || ev.metaKey || E.modoVista === "pan", reg = !pan && E.modoVista === "regua";
+      const L = !pan && !reg && !(v === "axial" && contornoAtivo()) ? linhaRefPerto(v, ev) : null;
+      if (L) {                                  // arrastar a linha: o outro corte acompanha
+        ev.preventDefault(); ev.stopImmediatePropagation();
+        let pend = false;
+        const mover = (e) => {
+          const mm = mmDoEvento(v, e), i = idxDaPos(L.outra, L.horizontal ? mm[1] : mm[0]);
+          if (i === E.idx[L.outra]) return;
+          E.idx[L.outra] = i; desenharCorte(v);
+          if (!pend) { pend = true; requestAnimationFrame(() => { pend = false; carregarCorte(L.outra); }); }
+        };
+        const soltar = () => { window.removeEventListener("mousemove", mover); window.removeEventListener("mouseup", soltar); E.semClique = true; carregarCorte(L.outra); };
+        window.addEventListener("mousemove", mover); window.addEventListener("mouseup", soltar);
+        return;
+      }
       if (!pan && !reg) return;
       ev.preventDefault(); ev.stopImmediatePropagation();
       const mm0 = mmDoEvento(v, ev), p0 = [ev.clientX, ev.clientY];
@@ -2985,7 +3037,8 @@ function ligarVisualizador() {
       };
       window.addEventListener("mousemove", mover); window.addEventListener("mouseup", soltar);
     }, true);
-    cv.addEventListener("mousemove", (ev) => { if (E.cursorHU && E.sid && E.resumo && E.resumo.ct) lerCursor(v, xyzDoEvento(v, ev)); });
+    cv.addEventListener("mousemove", (ev) => { if (E.cursorHU && E.sid && E.resumo && E.resumo.ct) lerCursor(v, xyzDoEvento(v, ev));
+      if (!ev.buttons && E.resumo && E.resumo.ct) { const L = E.modoVista || (v === "axial" && contornoAtivo()) ? null : linhaRefPerto(v, ev); cv.style.cursor = L ? (L.horizontal ? "ns-resize" : "ew-resize") : ""; } });
     cv.addEventListener("mouseleave", () => $(`#v-${v}`).classList.remove("com-leitura"));
   }
   $("#b-regua").onclick = () => modoVista("regua");

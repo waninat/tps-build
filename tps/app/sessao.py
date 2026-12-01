@@ -2049,7 +2049,8 @@ class Sessao:
                 oars = [(self.estruturas[n].mascara, float(i)) for n, i in (opcoes.get("oars") or {}).items()
                         if n in self.estruturas]
                 # DCA: nenhum arco abaixo de 30% do maior (UM por grau mínima da máquina e entrega estável)
-                w = otimizar_pesos(self.doses_um, alvo, oars, peso_min_rel=0.3 if p.tecnica == "DCA" else 0.05)
+                w = otimizar_pesos(self.doses_um, alvo, oars, peso_min_rel=0.3 if p.tecnica == "DCA" else 0.05,
+                                   corpo=self._corpo())
                 for c in p.campos:
                     c.peso = round(w[c.nome], 4)
             corpo = self._corpo()
@@ -2476,7 +2477,9 @@ class Sessao:
             ida = k % 2 == 0
             ini, fi = (float(inicio), float(fim)) if ida else (float(fim), float(inicio))
             sen = sentido if ida else ("CC" if sentido == "CW" else "CW")
-            col = float(cols[k]) if k < len(cols) else (0.0 if ida else 90.0)
+            # sem colimador pedido, todos os arcos usam o do 1º: a janela deslizante divide a largura do campo entre
+            # as passadas (colimadores cruzados caem na partida por colunas, de pior homogeneidade)
+            col = float(cols[k]) if k < len(cols) else (float(cols[0]) if cols else 0.0)
             nome = f"ARCO{k + 1}"
             self.salvar_campo({"nome": nome, "gantry": ini, "colimador": col, "modo": "conformado", "alvo": alvo,
                                "margem": {q: margem_mm for q in ("x1", "x2", "y1", "y2")}, "ponto_encontro": "fora"})
