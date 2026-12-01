@@ -226,7 +226,12 @@ def test_alta_qualidade_duas_passadas_com_o_mesmo_colimador(cli):
     s._arcos_alta_qualidade(cruzar=True)
     a1, a2 = [x for x in s.plano.campos if x.e_arco]
     assert abs((a2.colimador - a1.colimador) % 180 - 90) < 1e-6 and a2.sentido != a1.sentido
-    s.campos_vmat(n_arcos=2, alvo="PTV_fantoma")               # 2 arcos com colimadores diferentes: iguala
+    s.campos_vmat(n_arcos=2, alvo="PTV_fantoma")               # sem colimador pedido: o mesmo nos dois arcos
+    a1, a2 = [x for x in s.plano.campos if x.e_arco]
+    assert a2.colimador == a1.colimador == 0.0 and a2.sentido != a1.sentido
+    s.campos_vmat(n_arcos=2, alvo="PTV_fantoma", colimadores=[10.0])
+    assert [x.colimador for x in s.plano.campos if x.e_arco] == [10.0, 10.0]
+    s.campos_vmat(n_arcos=2, alvo="PTV_fantoma", colimadores=[0.0, 90.0])   # colimadores diferentes: iguala
     s._arcos_alta_qualidade()
     a1, a2 = [x for x in s.plano.campos if x.e_arco]
     assert a2.colimador == a1.colimador

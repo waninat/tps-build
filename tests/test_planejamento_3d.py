@@ -172,3 +172,26 @@ def test_alvo_maior_que_o_campo_maximo_recusado():
     m[:, :, :] = True                                                # alvo ocupa a grade toda
     with pytest.raises(ValueError, match="não cabe"):
         conformar(Campo("t", 0.0), m, (ax, ax, ax), Colimacao.agility(), 5.0)
+
+
+def test_otimizar_pesos_nao_cria_ponto_quente_na_entrada():
+    """Proteger um órgão não pode concentrar o peso num campo cuja entrada passa da prescrição. SRS-PLN-050."""
+    import numpy as np
+    from tps.planejamento.otimizacao3d import caminho_dos_feixes, otimizar_pesos
+    f = (1, 8, 20)
+    alvo = np.zeros(f, bool); alvo[0, 3:5, 8:12] = True
+    corpo = np.ones(f, bool)
+    oar = np.zeros(f, bool); oar[0, 3:5, 14:18] = True
+    a = np.zeros(f, np.float32); a[0, 3:5, :] = np.linspace(1.6, 0.6, 20)        # entra pela esquerda: entrada 60% acima
+    b = np.zeros(f, np.float32); b[0, 3:5, :] = np.linspace(0.6, 1.6, 20)        # entra pela direita, atravessa o órgão
+    doses = {"A": a, "B": b}
+    quente = caminho_dos_feixes(doses, ["A", "B"], alvo, corpo)
+    assert quente[0, 3, 0] and quente[0, 3, 19] and not quente[0, 0, 0]
+
+    def fora(w):
+        d = a * w["A"] + b * w["B"]
+        return float(d[corpo & ~alvo].max() / d[alvo].mean())
+    livre = otimizar_pesos(doses, alvo, [(oar, 5.0)])
+    contido = otimizar_pesos(doses, alvo, [(oar, 5.0)], corpo=corpo)
+    assert fora(livre) > 1.3                                    # sem o corpo, o peso vai todo para A
+    assert fora(contido) < fora(livre) - 0.15 and contido["B"] > livre["B"]
