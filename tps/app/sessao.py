@@ -861,7 +861,10 @@ class Sessao:
             opcoes["field_in_field"] = {"modo": fif.get("modo", "filtro"), "niveis": fif.get("niveis", [97, 94, 91, 88]),
                                         "peso_pct": fif.get("peso_pct", 3), "campos": campos,
                                         "ajuste_fino": bool(fif.get("ajuste_fino", False))}
-            if aj.get("fif_fino"):
+            if fif.get("modo") == "compensador":
+                opcoes["field_in_field"] = {"modo": "compensador", "campos": campos,
+                                            "n_niveis": int(fif.get("n_niveis", 8)) + (4 if aj.get("fif_fino") else 0)}
+            elif aj.get("fif_fino"):
                 opcoes["field_in_field"].update(niveis=[99, 97, 95, 93, 91, 89, 87], ajuste_fino=True)
         prot = []
         for o in md.get("proteger") or []:
@@ -2075,6 +2078,14 @@ class Sessao:
                     info["field_in_field"]["hi_depois"] = h1
                     info["field_in_field"]["subcampos"] = [c.nome for c in p.campos if c.campo_pai]
                     self.avisos += av
+            elif isinstance(fif, dict) and fif.get("modo") == "compensador" and alvo is not None:
+                from tps.planejamento.otimizacao3d import field_in_field_compensador
+                r = field_in_field_compensador(p, g, self.doses_um, alvo, corpo, m.colim, m.modelo,
+                                               n_niveis=int(fif.get("n_niveis", 8)), campos_base=fif.get("campos"),
+                                               um_min=float(opcoes.get("um_min", 3.0)))
+                info["field_in_field"] = {"modo": "compensador", "subcampos": [c.nome for c in r.subcampos],
+                                          "hi_antes": r.hi_antes, "hi_depois": r.hi_depois, "avisos": r.avisos}
+                self.avisos = list(r.avisos)
             elif fif and alvo is not None:
                 r = field_in_field(p, g, self.doses_um, alvo, corpo, m.colim, m.modelo,
                                    um_min=float(opcoes.get("um_min", 3.0)))

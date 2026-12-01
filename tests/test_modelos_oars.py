@@ -190,3 +190,49 @@ def test_reto_do_colon_corta_na_retossigmoide():
     assert 0 < w.sum() < 0.5 * r.sum()
     ca = P.inferior(r, z, 30.0)
     assert ca[z > z[np.nonzero(r.any(axis=(1, 2)))[0]].min() + 30].sum() == 0
+
+
+def test_sitio_pelos_orgaos_contornados():
+    """O nome do PTV e o cabeçalho nem sempre dizem o sítio: os órgãos contornados dizem. SRS-AUT-012."""
+    from types import SimpleNamespace as NS
+    from tps.app.automacao import sitio_das_estruturas as S
+    assert S(NS(estruturas={"PTV26_EVAL": 0, "CORACAO": 0, "MAMA CONTRA": 0, "PULMAO DIREITO": 0})) == "mama"
+    assert S(NS(estruturas={"PTV60": 0, "PROSTATA": 0, "BEXIGA": 0, "RETO": 0})) == "prostata"
+    assert S(NS(estruturas={"PTV50": 0, "BEXIGA": 0, "RETO": 0})) == "pelve"
+    assert S(NS(estruturas={"PTV": 0, "PULMOES": 0, "CORACAO": 0})) == "torax"
+    assert S(NS(estruturas={"PTV": 0, "Body": 0})) is None
+
+
+def test_projecao_com_soma_da_a_espessura_por_raio():
+    """bev_da_estrutura(soma=True): integral ao longo do raio (mm) — base do field-in-field compensador. SRS-PLN-046."""
+    from tps.planejamento.ajuste_mlc import bev_da_estrutura, grade_bev
+    from tps.planejamento.modelo import Campo
+    ax = (np.arange(61) - 30) * 2.0
+    Z, Y, X = np.meshgrid(ax, ax, ax, indexing="ij")
+    cubo = ((np.abs(X) <= 20) & (np.abs(Y) <= 30) & (np.abs(Z) <= 20)).astype(np.float32)   # 60 mm ao longo de y
+    u, v = grade_bev(40, 4.0)
+    c = Campo(nome="A", gantry=0.0, isocentro_mm=(0.0, 0.0, 0.0))
+    esp = bev_da_estrutura(cubo, (ax, ax, ax), c, u, v, soma=True)
+    centro = esp[len(v) // 2, len(u) // 2]
+    assert 55 <= centro <= 67 and esp[0, 0] == 0                     # ~60 mm no eixo; nada fora da sombra
+    sombra = bev_da_estrutura(cubo > 0, (ax, ax, ax), c, u, v)
+    assert sombra.m[len(v) // 2, len(u) // 2] and (esp > 30).sum() <= sombra.m.sum()
+
+
+def test_modelos_de_mama_usam_compensador_e_cobertura_95_95():
+    mods = MP.carregar()
+    for k in ("mama_e", "mama_d"):
+        assert mods[k]["field_in_field"]["modo"] == "compensador"
+        assert mods[k]["normalizacao"] == {"metodo": "cobertura", "volume_pct": 95, "dose_pct": 95}
+
+
+def test_compensador_pela_sessao_em_campos_opostos(cli):
+    """Alvo central e homogêneo: o compensador roda pelo cálculo da sessão e não piora o plano. SRS-PLN-046."""
+    c, sid, _ = cli
+    _ok(c.post(f"/api/{sid}/plano", json={"rotulo": "CMP", "dose_total": 50, "fracoes": 25, "alvo": "PTV_fantoma"}))
+    for g in (90, 270):
+        _ok(c.post(f"/api/{sid}/campo", json={"gantry": g, "modo": "conformado", "alvo": "PTV_fantoma",
+                                              "margem": {"x1": 7, "x2": 7, "y1": 7, "y2": 7}}))
+    r = _ok(c.post(f"/api/{sid}/calcular", json={"algoritmo": "CCC", "field_in_field": {"modo": "compensador"}}))
+    f = r["resultado"]["info"]["field_in_field"]
+    assert f["modo"] == "compensador" and f["hi_depois"] <= f["hi_antes"] + 0.01

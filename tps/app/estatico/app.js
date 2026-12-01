@@ -314,7 +314,7 @@ function ligar() {
     atualizar(r); preencherPrescricao(r);
     const mi = r.modelo_aplicado || {}, op = mi.opcoes || {};
     if (op.field_in_field) {
-      $("#o-fif-modo").value = op.field_in_field.modo === "filtro" ? "filtro" : "otimizado"; $("#o-fif-modo").onchange();
+      $("#o-fif-modo").value = ["filtro", "compensador"].includes(op.field_in_field.modo) ? op.field_in_field.modo : "otimizado"; $("#o-fif-modo").onchange();
       $("#o-fil-niveis").value = (op.field_in_field.niveis || []).join(" "); $("#o-fil-peso").value = op.field_in_field.peso_pct;
       Array.from($("#o-fil-campos").options).forEach(o => o.selected = (op.field_in_field.campos || []).includes(o.value));
       $("#o-fil-fino").checked = !!op.field_in_field.ajuste_fino;
@@ -962,6 +962,7 @@ async function calcular() {
   const modo = $("#o-fif-modo").value;
   let fif = false;
   if (modo === "otimizado") fif = true;
+  if (modo === "compensador") fif = { modo: "compensador" };
   if (modo === "filtro") fif = { modo: "filtro", niveis: lerNiveis($("#o-fil-niveis").value), peso_pct: +$("#o-fil-peso").value,
     campos: Array.from($("#o-fil-campos").selectedOptions).map(o => o.value) };
   const tec = $("#o-tecnica").value;

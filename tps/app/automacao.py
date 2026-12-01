@@ -248,6 +248,28 @@ def identificar_sitio(s) -> dict:
     return {"sitio": sit, "sexo": sexo, "como": f"anatomia (cortes com pulmão {100 * pulm:.0f}%, secção {area_cm2:.0f} cm²)"}
 
 
+def sitio_das_estruturas(s) -> str | None:
+    """Sítio pelos órgãos contornados (o nome do PTV e o cabeçalho do exame nem sempre dizem): mama contralateral ou
+    alvo de mama → mama; próstata; útero/colo; pulmão + coração → tórax; parótida → cabeça e pescoço."""
+    nomes = " | ".join(n.lower() for n in s.estruturas)
+    tem = lambda p: re.search(p, nomes) is not None        # noqa: E731
+    if tem(r"mama|breast|plastr|parede tor"):
+        return "mama"
+    if tem(r"prost"):
+        return "prostata"
+    if tem(r"utero|útero|colo ut|cervix|vagina"):
+        return "pelve_ginecologica"
+    if tem(r"par[oó]tid|parotid|mand[ií]b|laring"):
+        return "cabeca_pescoco"
+    if tem(r"quiasma|tronco|brainstem|nervo [oó]p"):
+        return "encefalo"
+    if tem(r"bexiga|bladder") and tem(r"reto|rectum"):
+        return "pelve"
+    if tem(r"pulm|lung") and tem(r"cora[cç]|heart"):
+        return "torax"
+    return None
+
+
 def _orgaos(sitio: str, sexo: str) -> list[str]:
     base = {"prostata": "pelve", "reto": "pelve", "pelve_ginecologica": "pelve", "pulmao": "torax",
             "esofago": "torax"}.get(sitio, sitio)
@@ -521,7 +543,8 @@ def planejar_na_sessao(s, tecnica: str, alvo: str, dose_gy: float, fracoes: int,
           "alvos": [{"nome": alvo, "dose_gy": float(dose_gy), "fracoes": int(fracoes),
                      "sitio_txt": pr.get("sitio_txt", "")}], "rotulo": alvo}
     info = identificar_sitio(s)
-    sit = sitio or sitio_para_plano(sitio_do_texto(pr.get("sitio_txt", "")) or sitio_do_texto(alvo) or info.get("sitio"),
+    sit = sitio or sitio_para_plano(sitio_do_texto(pr.get("sitio_txt", "")) or sitio_do_texto(alvo)
+                                    or sitio_das_estruturas(s) or info.get("sitio"),
                                     info.get("sexo"), float(dose_gy))
     usados = set(s.outros_planos) | ({s.plano.rotulo} if s.plano is not None else set())
     rot = _rotulo(alvo, tecnica, 2)
@@ -612,7 +635,7 @@ def planejar(cid: str, forcar: bool = False, progresso=None, tecnicas: list | No
     for gr in grupos:
         p0 = gr["principal"]
         sit = sitio_para_plano(next((x for x in (sitio_do_texto(a["sitio_txt"]) for a in gr["alvos"]) if x), None)
-                               or info_caso.get("sitio"), info_caso.get("sexo"), p0["dose_gy"])
+                               or sitio_das_estruturas(s) or info_caso.get("sitio"), info_caso.get("sexo"), p0["dose_gy"])
         variantes = [t for t in _variantes(pc, sit) if not tecnicas or t in tecnicas] or list(tecnicas or [])
         for tec in variantes:
             if _cancelar.is_set():

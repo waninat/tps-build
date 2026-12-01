@@ -264,6 +264,83 @@ def field_in_field_filtro(plano: Plano, grade: calculo.GradeDose, doses_um: dict
                         indice_homogeneidade(dose, alvo), avisos)
 
 
+def field_in_field_compensador(plano: Plano, grade: calculo.GradeDose, doses_um: dict[str, np.ndarray],
+                               alvo: np.ndarray, corpo: np.ndarray, colim: Colimacao, modelo, n_niveis: int = 8,
+                               um_min: float = 3.0, campos_base: list[str] | None = None, area_min_cm2: float = 6.0,
+                               kernels=None, posicao: str = "HFS", permitir_demonstracao: bool = False,
+                               excluir_superficie_mm: float = 5.0, frac_principal: float = 0.45) -> ResultadoFiF:
+    """Field-in-field "compensador" (tangentes de mama, campos opostos). SRS-PLN-046.
+
+    A isodose quente em 3D não serve para desenhar subcampos de tangentes: a entrada e a saída do feixe são quentes
+    ao longo de TODOS os raios, e a sua sombra cobre também o miolo frio. Aqui cada campo ganha o mapa, no BEV, da
+    dose MÉDIA no alvo ao longo de cada raio (o que um compensador corrigiria): raios finos (ápice, bordas cranial
+    e caudal) médios altos, raios espessos baixos. O subcampo k fecha os raios acima do nível k; os níveis vão do
+    raio mais quente ao mais frio. Os pesos de todos os campos saem por mínimos quadrados (alvo homogêneo, nada acima
+    da prescrição fora do alvo); os principais guardam pelo menos `frac_principal` do peso."""
+    from scipy.ndimage import binary_erosion, binary_opening
+    from tps.planejamento.ajuste_mlc import RasterBEV, bev_da_estrutura
+    plano._exigir_rascunho()
+    eixos = (grade.x, grade.y, grade.z)
+    principais = [c for c in plano.campos if c.campo_pai is None]
+    base = [c for c in principais if campos_base is None or c.nome in campos_base]
+    if not base:
+        raise ValueError("Escolha pelo menos um campo para os subcampos")
+    passo = abs(grade.x[1] - grade.x[0])
+    interior = binary_erosion(corpo, iterations=max(1, int(round(excluir_superficie_mm / passo))))
+    d0 = calculo.normalizar(plano, doses_um, grade, alvo)
+    rx = plano.prescricao.dose_fracao_gy
+    hi0 = indice_homogeneidade(d0, alvo)
+    dmax0 = float(d0[corpo].max() / rx * 100)
+    dentro = (alvo & interior).astype(np.float32)
+    avisos, novos = [], []
+    pesos_ref = {c.nome: c.peso for c in principais}
+    u, v = grade_bev(colim.jaw_y_max_mm + 5, 2.0)
+    for c in base:
+        comp = bev_da_estrutura(dentro, eixos, c, u, v, posicao=posicao, soma=True)        # mm de alvo por raio
+        dsum = bev_da_estrutura(dentro * d0.astype(np.float32), eixos, c, u, v, posicao=posicao, soma=True)
+        valido = comp >= 10.0                                # raios com pelo menos 1 cm de alvo
+        if valido.sum() < 20:
+            avisos.append(f"{c.nome}: o alvo quase não aparece no BEV; sem subcampos")
+            continue
+        media = np.where(valido, dsum / np.maximum(comp, 1e-6), 0.0)
+        vals = media[valido]
+        # do raio mais quente ao mais frio: os últimos subcampos ficam abertos só sobre os raios frios (o miolo
+        # espesso), que são os que seguram a normalização por cobertura
+        topo, fundo = float(np.percentile(vals, 99)), float(np.percentile(vals, 2))
+        if topo - fundo < 0.03 * fundo:
+            avisos.append(f"{c.nome}: dose por raio já homogênea ({100 * (topo / fundo - 1):.1f}%); sem subcampos")
+            continue
+        pai = raster_da_abertura(c, colim, u, v)
+        niveis = [topo - (topo - fundo) * (k + 0.5) / n_niveis for k in range(n_niveis)]
+        for k, nivel in enumerate(niveis, start=1):
+            q = binary_opening(valido & (media >= nivel), iterations=1)
+            if q.sum() < 6:
+                continue
+            q = q | ~valido          # o subcampo só irradia raios do alvo: nada de dose extra na pele fina e no pulmão
+            sub = copy.deepcopy(c)
+            sub.nome = f"{c.nome[:12]}c{k}"
+            sub.mu, sub.campo_pai, sub.peso = None, c.nome, 0.0
+            try:
+                r = ajustar(sub, colim, alvos=[], blindagens=[], eixos=eixos, op=OpcoesAjuste("area", segmentos="maior"),
+                            posicao=posicao, abertura_base=RasterBEV(pai.u, pai.v, pai.m & ~q))
+            except ValueError as e:
+                avisos.append(f"{sub.nome}: sem subcampo ({e})")
+                continue
+            if r.abertura.area_cm2() < area_min_cm2:
+                continue
+            novos.append(sub)
+    if not novos:
+        return ResultadoFiF([], dmax0, dmax0, 0.0, 0.0, hi0, hi0, avisos + ["Nenhum subcampo criado"])
+    doses_um.update(calculo.dose_por_um(grade, novos, colim, modelo, kernels, posicao, permitir_demonstracao))
+    for sub in novos:
+        plano.adicionar_campo(sub)
+    dose = _reotimizar(plano, doses_um, grade, alvo, corpo & interior, rx, um_min, avisos, pesos_ref,
+                       frac_principal=frac_principal)
+    novos = [c for c in plano.campos if c in novos]
+    return ResultadoFiF(novos, dmax0, float(dose[corpo].max() / rx * 100), 0.0, 0.0, hi0,
+                        indice_homogeneidade(dose, alvo), avisos)
+
+
 def _menos(pai, quente, eixos, campo, posicao):
     from tps.planejamento.ajuste_mlc import RasterBEV, bev_da_estrutura
     q = bev_da_estrutura(quente, eixos, campo, pai.u, pai.v, posicao=posicao)

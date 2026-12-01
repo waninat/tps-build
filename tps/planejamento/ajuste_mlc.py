@@ -71,10 +71,14 @@ def grade_bev(extensao_mm: float, res_mm: float = 0.5) -> tuple[np.ndarray, np.n
 
 
 def bev_da_estrutura(mascara: np.ndarray, eixos: tuple, campo: Campo, u: np.ndarray, v: np.ndarray,
-                     sad_mm: float = 1000.0, posicao: str = "HFS") -> RasterBEV:
-    """Projeção cônica da estrutura no plano do isocentro (traçado de raios)."""
+                     sad_mm: float = 1000.0, posicao: str = "HFS", soma: bool = False):
+    """Projeção cônica da estrutura no plano do isocentro (traçado de raios).
+    soma=True: em vez da sombra, devolve a matriz [v, u] com a integral do volume ao longo de cada raio (mm × valor)
+    — serve para a média de uma grandeza por raio (compensação por field-in-field)."""
     x, y, z = eixos
-    out = np.zeros((len(v), len(u)), bool)
+    out = np.zeros((len(v), len(u)), np.float32 if soma else bool)
+    if soma and not np.any(mascara):
+        return out
     if not mascara.any():
         return RasterBEV(u, v, out)
     fr = beam_frame(campo.gantry, campo.colimador, campo.mesa, campo.isocentro_mm, sad_mm, posicao)
@@ -107,8 +111,8 @@ def bev_da_estrutura(mascara: np.ndarray, eixos: tuple, campo: Campo, u: np.ndar
         idx = (pts - origem) / passo_idx
         val = map_coordinates(mf, [idx[..., 2].ravel(), idx[..., 1].ravel(), idx[..., 0].ravel()],
                               order=1, mode="constant", cval=0.0).reshape(len(U), len(ts))
-        out[jv, iu] = val.max(axis=1) >= 0.5
-    return RasterBEV(u, v, out)
+        out[jv, iu] = val.sum(axis=1) * passo if soma else val.max(axis=1) >= 0.5
+    return out if soma else RasterBEV(u, v, out)
 
 
 def dilatar(r: RasterBEV, mg: Margem) -> RasterBEV:

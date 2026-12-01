@@ -1,7 +1,7 @@
 id: mama_e
-nome: Mama esquerda — tangentes + filtro
+nome: Mama esquerda — tangentes + compensador
 sitio: Mama
-descricao: Tangentes com ângulo automático (menos pulmão e coração, borda posterior sem divergência), flash anterior de 2 cm, subcampos filtro nos dois campos.
+descricao: Tangentes com ângulo automático (menos pulmão e coração, borda posterior sem divergência), flash anterior de 2 cm, subcampos de compensação nos dois campos.
 dose_total: 40.05
 fracoes: 15
 lado: E
@@ -12,6 +12,8 @@ campos:
 margem: {x1: 7, x2: 7, y1: 10, y2: 10}
 flash_mm: 20
 ponto_encontro: fora
-normalizacao: {metodo: cobertura, volume_pct: 95, dose_pct: 100}
-field_in_field: {modo: filtro, niveis: [97, 94, 91, 88], peso_pct: 3, gantry: todos}
+# cobertura da mama: 95% do volume com 95% da dose (critério usual de mama; a mediana fica perto de 100%)
+normalizacao: {metodo: cobertura, volume_pct: 95, dose_pct: 95}
+# compensador: subcampos pelo mapa de dose média por raio (a isodose quente em 3D não serve em tangentes)
+field_in_field: {modo: compensador, n_niveis: 8, gantry: todos}
 oars: ["tg:Lung_L", "tg:Heart", "tg:Lungs"]
