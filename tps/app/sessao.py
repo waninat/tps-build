@@ -3102,7 +3102,7 @@ class Sessao:
                              grade_mm=round(abs(float(g.x[1] - g.x[0])), 1))
         if fora:
             self.avisos = list(self.avisos or []) + [
-                f"Monaco (.hyp): {len(fora)} objetivo(s) de DVH/paralelo não entraram no arquivo "
+                f"Monaco (.hyp): {len(fora)} objetivo(s) de DVH mínimo não entraram no arquivo "
                 f"({', '.join(sorted({str(o.get('estrutura')) for o in fora}))}); estão no CSV para digitar"]
         return [arq]
 

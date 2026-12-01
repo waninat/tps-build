@@ -4,12 +4,14 @@ O DICOM não leva objetivos de otimização; no Monaco eles ficam no arquivo .hy
 Este módulo grava um .hyp com a mesma estrutura de um .hyp salvo pelo Monaco 6.1.4 do serviço (pelve VMAT, Precise):
 !LAYERING, um !VOIDEF por estrutura com os !COSTFUNCTION, motores de dose, feixes e os parâmetros de sequenciamento.
 
-Só entram as funções cujo código foi visto num .hyp do Monaco: qp (Target Penalty), o_q (Quadratic Overdose),
-mxd (Maximum Dose) e se (Serial). Overdose/Underdose DVH e Parallel NÃO são gravadas (código não confirmado): saem
-na lista `fora` para o planejador digitar. Os pesos (multiplicadores) são recalculados pelo Monaco ao otimizar.
+Só entram as funções cujo código foi visto em .hyp do Monaco (pelve e mama): qp (Target Penalty), o_q (Quadratic
+Overdose), mxd (Maximum Dose), se (Serial) e pa (Parallel: refdose = dose de referência, isoconstraint = dano médio
+em %, exponent = k). O objetivo de DVH máximo (V_d ≤ v%) vira Parallel com a dose d e v% — equivalência aproximada,
+a usual no Monaco. Underdose DVH NÃO é gravada (código não confirmado): sai na lista `fora`. Os pesos
+(multiplicadores) são recalculados pelo Monaco ao otimizar.
 
-NÃO VALIDADO no Monaco: a 1ª linha do arquivo (identificador) é copiada do exemplo; se for uma soma de verificação,
-o Monaco recusará o arquivo.
+NÃO VALIDADO no Monaco. A 1ª linha (identificador) é igual nos dois exemplos, de planos diferentes: não é soma de
+verificação.
 """
 from __future__ import annotations
 
@@ -137,6 +139,8 @@ def funcoes(objetivos: list[dict], alvo_principal: str) -> tuple[dict, list]:
             li += _cf("se", d, exponent=1, refdose=100, alvo_margem=m)
         elif t == "serial":
             li += _cf("se", d, exponent=v if v else 8, refdose=100, alvo_margem=m)
+        elif t in ("paralelo", "dvh"):
+            li += _cf("pa", v if v is not None else 50.0, exponent=3, refdose=d, alvo_margem=m)
         else:
             fora.append(o)
     return {n: li for n, li in por.items() if li}, fora

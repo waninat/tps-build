@@ -57,7 +57,9 @@ O caso exato do usuário (quente posterior) não foi reproduzido: faltam as opç
 - A exportação de plano IMRT/VMAT (perfil TPS ou Monaco) grava também `<plano>_<data>.hyp`: a prescrição IMRT do
   Monaco com as funções de custo, na estrutura de um .hyp salvo pelo Monaco 6.1.4 do serviço.
 - Códigos confirmados no arquivo do Monaco: `qp` (Target Penalty), `o_q` (Quadratic Overdose), `mxd` (Maximum Dose),
-  `se` (Serial). Objetivos de DVH e paralelo não entram (código não confirmado): ficam no CSV e geram um aviso.
+  `se` (Serial) e `pa` (Parallel). DVH máximo (V_d ≤ v%) vira Parallel (dose d, dano médio v%, k = 3): equivalência
+  aproximada. DVH mínimo não entra (código não confirmado): fica no CSV e gera um aviso.
 - Contorno externo: as três funções do modelo do serviço, proporcionais à prescrição.
 - Isocentro em (x, z, −y) do DICOM. Motores de dose e equipamento copiados do exemplo (Precise do serviço).
-- **Não validado no Monaco**: a 1ª linha (identificador) é a do exemplo; os pesos são os iniciais.
+- **Não validado no Monaco**. A 1ª linha é igual nos dois exemplos (pelve e mama): não é soma de verificação.
+  Os pesos são os iniciais.
