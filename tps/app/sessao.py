@@ -827,29 +827,37 @@ class Sessao:
         blind = [{"nome": n, "margem": float(b.get("margem", 3))} for b in md.get("blindagens") or []
                  for n in MP.achar_todas(nomes, [b["oar"]])]
         avisos = []
-        for cdef in md["campos"]:
-            gtxt = str(cdef.get("gantry", 0))
-            if gtxt in angulos:
-                gantry = angulos[gtxt]
-            elif gtxt.startswith("lado_tumor_"):
-                a = float(gtxt.split("_")[-1])
-                gantry = a if lado_tumor == "E" else (360 - a) % 360
-            else:
-                gantry = float(gtxt)
-            margem = dict(md.get("margem") or {"x1": 7, "x2": 7, "y1": 7, "y2": 7})
-            if aj.get("margem_extra_mm"):
-                margem = {k: float(v) + float(aj["margem_extra_mm"]) for k, v in margem.items()}
-            if md.get("flash_mm"):                      # abre o lado anterior (pele) do BEV: flash
-                c0 = Campo("t", float(gantry), isocentro_mm=self.isocentro)
-                u_ant, _ = projetar_bev(np.array([[self.isocentro[0], self.isocentro[1] - 150, self.isocentro[2]]]), c0)
-                margem["x2" if u_ant[0] > 0 else "x1"] = float(md["flash_mm"])
-            spec = {"nome": cdef.get("nome"), "gantry": gantry, "colimador": cdef.get("colimador", 0),
-                    "peso": cdef.get("peso", 1.0), "modo": "conformado", "alvo": alvo, "margem": margem,
-                    "ponto_encontro": md.get("ponto_encontro", "fora"), "blindagens": blind}
-            if aj.get("fechar_y"):
-                spec["fechar_y"] = aj["fechar_y"]
-            r = self.salvar_campo(spec)
-            avisos += r["avisos"]
+
+        def criar_campos(blind_):
+            av = []
+            for cdef in md["campos"]:
+                gtxt = str(cdef.get("gantry", 0))
+                if gtxt in angulos:
+                    gantry = angulos[gtxt]
+                elif gtxt.startswith("lado_tumor_"):
+                    a = float(gtxt.split("_")[-1])
+                    gantry = a if lado_tumor == "E" else (360 - a) % 360
+                else:
+                    gantry = float(gtxt)
+                margem = dict(md.get("margem") or {"x1": 7, "x2": 7, "y1": 7, "y2": 7})
+                if aj.get("margem_extra_mm"):
+                    margem = {k: float(v) + float(aj["margem_extra_mm"]) for k, v in margem.items()}
+                if md.get("flash_mm"):                      # abre o lado anterior (pele) do BEV: flash
+                    c0 = Campo("t", float(gantry), isocentro_mm=self.isocentro)
+                    u_ant, _ = projetar_bev(np.array([[self.isocentro[0], self.isocentro[1] - 150, self.isocentro[2]]]), c0)
+                    margem["x2" if u_ant[0] > 0 else "x1"] = float(md["flash_mm"])
+                spec = {"nome": cdef.get("nome"), "gantry": gantry, "colimador": cdef.get("colimador", 0),
+                        "peso": cdef.get("peso", 1.0), "modo": "conformado", "alvo": alvo, "margem": margem,
+                        "ponto_encontro": md.get("ponto_encontro", "fora"), "blindagens": blind_}
+                if aj.get("fechar_y"):
+                    spec["fechar_y"] = aj["fechar_y"]
+                r = self.salvar_campo(spec)
+                av += r["avisos"]
+            return av
+        avisos += criar_campos(blind)
+        lim_p = md.get("limite_pulmao")
+        if lim_p and lim_p.get("blindar") and calcular and angulos:
+            avisos += self._limitar_pulmao_tangentes(md, lim_p, lado, blind, criar_campos, metodo, norm, info)
         fif = md.get("field_in_field")
         opcoes = {"metodo": metodo}
         if metodo == "cobertura":
@@ -881,10 +889,65 @@ class Sessao:
         self._registrar(f"Plano {rotulo} criado pelo modelo {md.get('nome', modelo_id)} (alvo {alvo})")
         if calcular:
             self.calcular(opcoes)
+            if lim_p and angulos and self.dose_fx is not None:       # confere o limite do pulmão ipsilateral
+                pn = MP.achar_estrutura(nomes, ["tg:Lung_R" if lado == "D" else "tg:Lung_L"])
+                if pn:
+                    pr = self.plano.prescricao
+                    d_l = float(lim_p.get("dose_pct", 30)) / 100.0 * pr.dose_total_gy
+                    v_l = float(((self.dose_fx * pr.fracoes)[self.estruturas[pn].mascara] >= d_l).mean() * 100)
+                    info["limite_pulmao"] = {**(info.get("limite_pulmao") or {}), "estrutura": pn, "dose_gy": round(d_l, 2),
+                                             "valor_pct": round(v_l, 1), "limite_pct": float(lim_p.get("volume_pct", 15))}
+                    if v_l > float(lim_p.get("volume_pct", 15)):
+                        avisos.append(f"ATENÇÃO: {pn} V{d_l:g}Gy = {v_l:.1f}% (limite {float(lim_p.get('volume_pct', 15)):g}%): "
+                                      "as tangentes não cumprem o pulmão neste caso — considere VMAT ou reveja a borda "
+                                      "posterior dos campos")
             self.avisos = avisos + self.avisos
         out = self.resumo()
         out["modelo_aplicado"] = info
         return out
+
+    def _limitar_pulmao_tangentes(self, md, lim, lado, blind, criar_campos, metodo, norm, info) -> list:
+        """Tangentes de mama: fecha as lâminas sobre o pulmão profundo até o pulmão ipsilateral caber no limite
+        (ex.: V(30% da dose) ≤ 15%, FAST-Forward). A blindagem é o pulmão contraído de t mm: a casca de t mm junto à
+        parede torácica continua no campo; t diminui até o limite ser cumprido. O preço é a cobertura do alvo junto
+        ao pulmão — é o mesmo compromisso do VMAT. SRS-PLN-087."""
+        from tps.planejamento import modelos_plano as MP
+        pn = MP.achar_estrutura(list(self.estruturas), ["tg:Lung_R" if lado == "D" else "tg:Lung_L"])
+        if not pn:
+            return ["Limite do pulmão: não achei o pulmão ipsilateral contornado; tangentes sem blindagem"]
+        pr = self.plano.prescricao
+        rx, dose_pct, vol_pct = pr.dose_total_gy, float(lim.get("dose_pct", 30)), float(lim.get("volume_pct", 15))
+        op = {"metodo": metodo}
+        if metodo == "cobertura":
+            op.update(cobertura_volume_pct=norm.get("volume_pct", 95), cobertura_dose_pct=norm.get("dose_pct", 100))
+        pul = self.estruturas[pn].mascara
+        nome_b = "zBlind_pulmao"
+        hist, v, t_usado = [], None, None
+        for t in (None, 30.0, 24.0, 19.0, 15.0, 12.0, 9.0, 7.0, 5.0, 3.0):
+            if t is not None:
+                self.estruturas.pop(nome_b, None)
+                self.criar_estrutura(nome_b, "margem", pn, margens=t, contrair=True)
+                if not self.estruturas[nome_b].mascara.any():
+                    self.estruturas.pop(nome_b, None)
+                    continue
+                criar_campos(list(blind) + [{"nome": nome_b, "margem": 0}])
+            self.calcular(op)
+            tot = self.dose_fx * pr.fracoes
+            v = float((tot[pul] >= dose_pct / 100.0 * rx).mean() * 100)
+            hist.append((t, round(v, 1)))
+            t_usado = t
+            if v <= vol_pct - 1.0:                         # 1% de folga para os subcampos e a normalização final
+                break
+        info["limite_pulmao"] = {"estrutura": pn, "dose_gy": round(dose_pct / 100.0 * rx, 2), "limite_pct": vol_pct,
+                                 "casca_mm": t_usado, "historico": hist}
+        d = dose_pct / 100.0 * rx
+        if t_usado is None:
+            return [f"{pn}: V{d:g}Gy = {v:.1f}% com as tangentes abertas (limite {vol_pct:g}%); sem blindagem"]
+        if v > vol_pct:
+            return [f"ATENÇÃO: {pn} V{d:g}Gy = {v:.1f}% mesmo com as lâminas a {t_usado:g} mm da parede torácica "
+                    f"(limite {vol_pct:g}%): tangentes não resolvem este caso — considere VMAT"]
+        return [f"{pn}: lâminas fechadas sobre o pulmão além de {t_usado:g} mm da parede torácica para "
+                f"V{d:g}Gy ≤ {vol_pct:g}% (ficou {v:.1f}% antes dos subcampos); confira a cobertura do alvo junto ao pulmão"]
 
     def _info_modelo(self):
         mo = self.maquina.modelo
@@ -2439,6 +2502,7 @@ class Sessao:
                                 fator_reducao=fator_ant if reot else None,
                                 razao_alvo=1.0 + float(vm.get("heterogeneidade_pct", 10.0)) / 100.0,
                                 aperto_queda=float(vm.get("aperto_queda", 1.0) or 1.0),
+                                peso_faixa=float(vm.get("peso_faixa", 3.0) or 3.0),
                                 setor_graus=float(vm.get("setor_graus", 24)), iteracoes=int(vm.get("iteracoes", 6)),
                                 peso_nto=float(vm.get("peso_nto", 1.0)), progresso=prog, evitar=evitar,
                                 flash_mm=float(vm.get("flash_mm", 0) or 0),

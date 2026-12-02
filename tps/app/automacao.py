@@ -900,6 +900,10 @@ def _fazer_plano(s, gr: dict, sit: str, tec: str, pc: dict, rotulo: str | None =
         # a homogeneidade do alvo vem da heterogeneidade pretendida e do método, não de objetivos de máximo: 7,5% de
         # partida; se a tentativa anterior ficou quente, 2 passadas (alta qualidade) e 5%
         op["heterogeneidade_pct"] = float(pc.get("heterogeneidade_pct", 7.5))
+        if sit == "mama":
+            # mama: poupar pulmão/coração com arcos parciais pede fluência muito modulada — com 230 s ela não cabe
+            # (alvo frio perto do pulmão); 300 s, faixa do alvo mais forte e auto-flash (o alvo chega à pele)
+            op.update(tempo_entrega_s=300.0, peso_faixa=30.0, flash_mm=12.0)
         if tentativa and "ponto quente" in corr:
             op["qualidade"] = "alta"
             if tentativa >= 2:

@@ -210,28 +210,30 @@ def ajustar_reducao(custo: "Custo", resolver, dose_de, idx_alvo: np.ndarray, x0,
     custo atual. Devolve (x, fator escolhido, histórico)."""
     hist = []
     x_ok, f_ok = x0, 0.0
-    r0, _ = homogeneidade(dose_de(x0)[idx_alvo])
+    r0, q0 = homogeneidade(dose_de(x0)[idx_alvo])
     limite = max(razao_max, r0 + 0.004)                  # se nem sem redução chega lá, não piorar mais que 0,4%
+    # a razão D2/D98 não vê o alvo inteiro esfriando junto: a cobertura (D98/média) também não pode cair
+    q_min = q0 - 0.004
     x = x0
     for fr in fatores:
         custo.fator_reducao = fr
         x = resolver(x)
         D = dose_de(x)
-        r, _ = homogeneidade(D[idx_alvo])
+        r, q = homogeneidade(D[idx_alvo])
         viol = float(custo.violacoes(D).max()) if len(custo.obj) else 0.0
         hist.append((fr, round(r, 4), round(viol, 4)))
         if aviso:
             aviso(f"Redução automática: fator {fr:g}, D2/D98 do alvo {r:.3f}")
-        if r > limite or viol > 4 * custo.tol:
+        if r > limite or q < q_min or viol > 4 * custo.tol:
             if f_ok > 0:                                 # um passo de bisseção entre o último bom e o que passou
                 fm = float(np.sqrt(f_ok * fr))
                 custo.fator_reducao = fm
                 xm = resolver(x_ok)
                 Dm = dose_de(xm)
-                rm, _ = homogeneidade(Dm[idx_alvo])
+                rm, qm = homogeneidade(Dm[idx_alvo])
                 vm = float(custo.violacoes(Dm).max()) if len(custo.obj) else 0.0
                 hist.append((round(fm, 4), round(rm, 4), round(vm, 4)))
-                if rm <= limite and vm <= 4 * custo.tol:
+                if rm <= limite and qm >= q_min and vm <= 4 * custo.tol:
                     x_ok, f_ok = xm, fm
             break
         x_ok, f_ok = x, fr
