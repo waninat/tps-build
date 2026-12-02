@@ -347,13 +347,14 @@ function ligar() {
     let r;
     try {
       r = await api("POST", `/api/${E.sid}/contorno/ia`, { orgaos, reto_zmax_mm: zr === "" ? null : +zr.replace(",", "."),
-        suavizar_mm: +$("#ia-suave").value }, "Segmentando com IA (1–5 min por grupo na CPU)…");
+        suavizar_mm: +$("#ia-suave").value, revisar: $("#ia-revisar").checked }, "Segmentando com IA (1–5 min por grupo na CPU)…");
     } finally { clearInterval(tp); }
     atualizar(r);
     const c = r.contorno;
     aviso("Criado: " + c.criadas.join(", ") + (c.nao_encontrados.length ? ` · não encontrado: ${c.nao_encontrados.join(", ")}` : "") +
       (c.reto_limite_superior_mm != null ? ` · reto até z = ${c.reto_limite_superior_mm} mm (junção retossigmoide)` : "") + " — revise", true);
     if (c.reto_limite_superior_mm != null) $("#ia-reto-z").placeholder = `auto (${c.reto_limite_superior_mm})`;
+    if (c.revisao) janelaRevisao(c.revisao);
   });
   $("#b-pp").onclick = () => tentar(async () => {
     const nome = $("#k-est").value;
@@ -1773,6 +1774,15 @@ async function verAuditoria() {
 // ------------------------------------------------------------------ ferramentas de contorno (corte axial)
 E.k = { traco: null, poli: [], mouse: null };
 function contornoAtivo() { return E.sid && $("#k-ativo").checked && $("#k-est").value; }
+function janelaRevisao(rev) {
+  const esc = (t) => String(t).replace(/[&<>]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[ch]));
+  const sit = { ok: "✔ sem ajuste", corrigida: "✎ corrigida", atencao: "⚠ conferir" };
+  const linhas = rev.map(r => `<tr class="rev-${r.situacao}"><td>${esc(r.estrutura)}</td><td>${sit[r.situacao]}${r.corrigida && r.atencao.length ? " · ⚠" : ""}</td>
+    <td>${r.corrigida ? `<b>${esc(r.corrigida)}</b>: ${r.corrigidos.map(esc).join("; ")}` : ""}${r.corrigida && r.atencao.length ? "<br>" : ""}${r.atencao.length ? "Conferir: " + r.atencao.map(esc).join("; ") : ""}</td></tr>`).join("");
+  const n = rev.filter(r => r.corrigida).length;
+  modal("Revisão automática dos delineamentos", `<p class="pequeno-txt">${n ? `${n} estrutura(s) precisaram de ajuste: a versão corrigida foi criada com <b>_IA</b> no fim do nome e a original ficou como estava. Compare as duas e apague a que não for usar.` : "Nenhuma estrutura precisou de ajuste automático."} A revisão segue regras fixas e não substitui a conferência de quem aprova.</p>
+    <table class="tabela rev-tab"><thead><tr><th>Estrutura</th><th>Resultado</th><th>O que foi visto</th></tr></thead><tbody>${linhas}</tbody></table>`, { cancelar: false });
+}
 function ferramentaK() {
   const f = document.querySelector("input[name=k-f]:checked").value;
   if (E.k && E.k.alt) { if (f === "pincel") return "borracha"; if (f === "poligono") return "poligono-"; }   // Alt segurado apaga

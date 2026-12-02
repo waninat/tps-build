@@ -712,7 +712,12 @@ def contornar(cid: str, progresso=None) -> dict:
     if ia:
         try:
             r = s.segmentar_ia(_orgaos(sit["sitio"], sit["sexo"]), suavizar_mm=float(cfg.get("suavizar_mm", 2.0)))
-            criadas += list(r.get("criadas") or [])
+            criadas += list(r.get("criadas") or []) + list(r.get("corrigidas") or [])
+            for rv in r.get("revisao") or []:
+                if rv.get("corrigida"):
+                    avisos.append(f"Revisão: {rv['estrutura']} → {rv['corrigida']} ({'; '.join(rv['corrigidos'])})")
+                if rv.get("atencao"):
+                    avisos.append(f"Revisão: conferir {rv['estrutura']} — {'; '.join(rv['atencao'])}")
         except Exception as e:  # noqa: BLE001
             avisos.append(f"IA falhou: {e}")
     else:

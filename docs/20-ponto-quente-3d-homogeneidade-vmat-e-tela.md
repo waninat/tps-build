@@ -136,3 +136,10 @@ O caso exato do usuário (quente posterior) não foi reproduzido: faltam as opç
   sem entrar nos pulmões. **Medula** (`posprocessamento.medula`): abertura, maior peça, casco convexo, fora do
   osso; corte com área > 1,5× a mediana dos vizinhos é limitado à forma deles.
 - **Mama**: reentrâncias da borda (dentro do casco convexo do corte) fecham quando o tecido é gordura.
+- **Revisão automática dos delineamentos** (`tps/ia/revisao.py`, `Sessao._revisar_delineamentos`; `revisar: true`
+  em `/contorno/ia`, padrão): ao fim da segmentação cada estrutura é conferida por regras fixas — fora do corpo,
+  pedaços soltos, buracos, cortes faltando, mais de uma peça por corte, degrau de área, sobreposição entre órgãos —
+  e recebe o acabamento do órgão (coração, traqueia, medula, mama). A estrutura original fica como a segmentação
+  entregou; a corrigida é criada como `<nome>_IA`. O que não tem correção automática sai como "conferir". A tela
+  mostra o relatório; na pasta de entrada ele vai para os avisos do caso. Os modelos de plano continuam casando
+  com o nome original.

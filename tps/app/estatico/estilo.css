@@ -454,3 +454,8 @@ button.ligado { background: var(--acento2); border-color: var(--acento2); color:
 .comb-dirs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; margin: 6px 0; }
 .comb-pe { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 #cb-margem:disabled { opacity: .45; }
+
+.rev-tab td, .rev-tab th { border-bottom: 1px solid var(--borda, #30363d); padding: 4px 6px; vertical-align: top; text-align: left; }
+.rev-tab tr.rev-corrigida td:nth-child(2) { color: #6cc4ff; }
+.rev-tab tr.rev-atencao td:nth-child(2) { color: #ffb84d; }
+.rev-tab tr.rev-ok td:nth-child(2) { color: #6fd08c; }

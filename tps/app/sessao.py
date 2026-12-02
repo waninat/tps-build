@@ -1833,7 +1833,8 @@ class Sessao:
                 "volumes_cc": {n: round(float(self.estruturas[n].mascara.sum()) * self.grade.voxel_cc, 1)
                                for n in criadas.values()}}
 
-    def segmentar_ia(self, orgaos: list[str], reto_zmax_mm: float | None = None, suavizar_mm: float = 2.0) -> dict:
+    def segmentar_ia(self, orgaos: list[str], reto_zmax_mm: float | None = None, suavizar_mm: float = 2.0,
+                     revisar: bool = True) -> dict:
         """Órgãos por IA (TotalSegmentator local) e os derivados dela (reto, parede retal, canal anal, bowel bag,
         mama de cada lado, cabeças femorais). Cria/substitui só estruturas do TPS; o RTSTRUCT original não muda."""
         from tps.ia import posprocessamento as P
@@ -1869,6 +1870,7 @@ class Sessao:
         corpo = None
         reto, z_reto = None, None
         vols: dict[str, np.ndarray] = {}
+        acab: dict[str, tuple] = {}          # acabamento próprio do órgão: aplicado na revisão, numa estrutura _IA
         for o in pedidos:
             nome, _tarefa, cls, cor, pos = IA.ORGAOS[o]
             v = vol_de(cls)
@@ -1890,7 +1892,8 @@ class Sessao:
                 vizinhos = [vol_de([c_]) for c_ in ("esophagus", "lung_upper_lobe_left", "lung_lower_lobe_left",
                                                     "lung_upper_lobe_right", "lung_middle_lobe_right",
                                                     "lung_lower_lobe_right", "liver", "stomach", "trachea", "spinal_cord")]
-                v = P.coracao(v, self.ct.hu, passo, vizinhos)
+                acab[o] = (lambda w, passo=passo, vizinhos=vizinhos: P.coracao(w, self.ct.hu, passo, vizinhos),
+                           "fechado numa peça só, englobando a área cardíaca")
             elif pos == "grandes_vasos":              # uma peça só, só acima do coração
                 self.progresso = "IA: unindo os grandes vasos acima do coração…"
                 passo = (float(abs(cz[1] - cz[0])) if len(cz) > 1 else 3.0, float(abs(cy[1] - cy[0])),
@@ -1909,17 +1912,22 @@ class Sessao:
                     pulmoes = [vol_de([c_]) for c_ in ("lung_upper_lobe_left", "lung_lower_lobe_left",
                                                        "lung_upper_lobe_right", "lung_middle_lobe_right",
                                                        "lung_lower_lobe_right")]
-                    v = P.traqueia(v, self.ct.hu, passo, pulmoes)
+                    acab[o] = (lambda w, passo=passo, pulmoes=pulmoes: P.traqueia(w, self.ct.hu, passo, pulmoes),
+                               "luz inteira em todos os cortes")
                 else:
-                    v = P.medula(v, self.ct.hu, passo)
+                    acab[o] = (lambda w, passo=passo: P.medula(w, self.ct.hu, passo),
+                               "forma regularizada corte a corte")
             elif pos in ("lado_e", "lado_d") and cls == ["breast"]:
                 if "mamas" not in cache:                  # as duas saem juntas: um corte só, no vale entre elas
                     corpo = self._corpo_ct() if corpo is None else corpo
                     self.progresso = "IA: separando as mamas e levando o contorno até a pele…"
                     passo = (float(abs(cz[1] - cz[0])) if len(cz) > 1 else 3.0, float(abs(cy[1] - cy[0])),
                              float(abs(cx[1] - cx[0])))
-                    cache["mamas"] = P.mamas(v, corpo, cx, passo, hu=self.ct.hu)
+                    cache["mamas"] = P.mamas(v, corpo, cx, passo, acabamento=False)
+                    cache["mamas_ok"] = P.mamas(v, corpo, cx, passo, hu=self.ct.hu)
                 v = cache["mamas"][0 if pos == "lado_e" else 1]
+                acab[o] = (lambda w, i=(0 if pos == "lado_e" else 1): cache["mamas_ok"][i],
+                           "uma peça só, levada até a pele, sem reentrâncias")
             elif pos in ("lado_e", "lado_d"):
                 corpo = self._corpo_ct() if corpo is None else corpo
                 v = P.lado(v, corpo, cx, pos == "lado_e")
@@ -1950,13 +1958,71 @@ class Sessao:
                 criadas.append(self._estrutura_de_volume(nome, "ORGAN", cor, v, True, float(suavizar_mm)))
             except MemoryError:                      # suavização 3D sem memória: contorno sem suavizar
                 criadas.append(self._estrutura_de_volume(nome, "ORGAN", cor, v, True, 0.0))
-        self.progresso = None
         if not criadas:
+            self.progresso = None
             raise ErroUsuario("A IA não encontrou nenhum dos órgãos pedidos neste CT")
         self._registrar("Segmentação automática: " + ", ".join(criadas) + " — revise antes de usar")
         out = {"criadas": criadas, "nao_encontrados": faltam}
+        if revisar:
+            out["revisao"] = self._revisar_delineamentos(orgaos, vols, acab, corpo, cz, cy, cx, float(suavizar_mm))
+            out["corrigidas"] = [r["corrigida"] for r in out["revisao"] if r.get("corrigida")]
+        self.progresso = None
         if z_reto is not None:
             out["reto_limite_superior_mm"] = round(z_reto, 1)
+        return out
+
+    def _revisar_delineamentos(self, orgaos, vols, acab, corpo, cz, cy, cx, suavizar_mm: float) -> list[dict]:
+        """Revisão automática logo depois da segmentação: o que precisa de ajuste sai numa estrutura nova, com _IA
+        no fim do nome; a original fica como a segmentação entregou. SRS-CON-055."""
+        from tps.ia import revisao as R
+        from tps.ia import segmentacao as IA
+        corpo = self._corpo_ct() if corpo is None else corpo
+        passo = (float(abs(cz[1] - cz[0])) if len(cz) > 1 else 3.0, float(abs(cy[1] - cy[0])), float(abs(cx[1] - cx[0])))
+        finais: dict[str, np.ndarray] = {}
+        rel = []
+        for o in orgaos:
+            v = vols.get(o)
+            if v is None or not v.any():
+                continue
+            nome, _t, _c, cor, _p = IA.ORGAOS[o]
+            self.progresso = f"Revisando {nome}…"
+            fn, motivo = acab.get(o, (None, ""))
+            corr, aten, nova = R.revisar(o, v, corpo, passo, fn, motivo)
+            finais[o] = nova if nova is not None else v
+            rel.append({"orgao": o, "estrutura": nome, "corrigidos": corr, "atencao": aten, "nova": nova, "cor": cor})
+        derivados = {"reto": {"parede_retal", "canal_anal", "colon", "bowel_bag"}, "parede_retal": {"reto", "canal_anal", "colon", "bowel_bag"},
+                     "canal_anal": {"reto", "parede_retal", "colon", "bowel_bag"}, "colon": {"reto", "parede_retal", "canal_anal", "bowel_bag"},
+                     "bowel_bag": {"reto", "parede_retal", "canal_anal", "colon", "intestino_delgado"},
+                     "intestino_delgado": {"bowel_bag"}}
+        for r in rel:                                  # sobreposição entre órgãos (já com as correções)
+            o, m = r["orgao"], finais[r["orgao"]]
+            n = int(m.sum())
+            for o2, m2 in finais.items():
+                if o2 == o or o2 in derivados.get(o, ()):
+                    continue
+                s_ = int((m & m2).sum())
+                if s_ > 0.02 * min(n, int(m2.sum())) and s_ >= 20:
+                    r["atencao"].append(f"sobrepõe {IA.ORGAOS[o2][0]} ({100.0 * s_ / n:.0f}% do volume)")
+        out = []
+        for r in rel:
+            nome_ia = r["estrutura"] + R.SUFIXO
+            corrigida = None
+            if r["nova"] is not None:
+                cor = tuple(int(c + 0.45 * (255 - c)) for c in r["cor"])
+                self.progresso = f"Revisão: criando {nome_ia}…"
+                try:
+                    corrigida = self._estrutura_de_volume(nome_ia, "ORGAN", cor, r["nova"], True, suavizar_mm)
+                except MemoryError:
+                    corrigida = self._estrutura_de_volume(nome_ia, "ORGAN", cor, r["nova"], True, 0.0)
+                except ErroUsuario as e:               # ex.: a _IA anterior está num plano aprovado
+                    r["atencao"].append(f"não foi possível gravar {nome_ia}: {e}")
+            out.append({"estrutura": r["estrutura"], "corrigida": corrigida, "corrigidos": r["corrigidos"] if corrigida else [],
+                        "atencao": r["atencao"],
+                        "situacao": "corrigida" if corrigida else ("atencao" if r["atencao"] else "ok")})
+        feitas = [r["corrigida"] for r in out if r["corrigida"]]
+        self._registrar("Revisão automática dos delineamentos: " + (
+            "estruturas corrigidas criadas — " + ", ".join(feitas) if feitas else "nenhuma correção necessária") +
+            (" · conferir: " + ", ".join(r["estrutura"] for r in out if r["atencao"]) if any(r["atencao"] for r in out) else ""))
         return out
 
     def desfazer_contorno(self) -> dict:

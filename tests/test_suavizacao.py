@@ -216,3 +216,27 @@ def test_mama_fecha_reentrancia_posterior_so_em_gordura():
     _, d0 = mamas(ia & ~mordida, corpo, x, (3.0, 2.0, 2.0))
     assert (d & mordida).sum() / mordida.sum() > 0.9 > (d0 & mordida).sum() / mordida.sum()
     assert (d & tronco & ~mama).sum() / ia.sum() < 0.08             # não avança no músculo
+
+
+def test_revisao_regras_gerais():
+    """Fora do corpo, pedaço solto, buraco e corte faltando são corrigidos numa máscara nova; estrutura boa não
+    gera correção. SRS-CON-055."""
+    from tps.ia.revisao import revisar
+    x = np.arange(-40, 41, 1.0)
+    z = np.arange(0, 60, 3.0)
+    Z, Y, X = np.meshgrid(z, x, x, indexing="ij")
+    corpo = X ** 2 + Y ** 2 <= 35 ** 2
+    bom = (X ** 2 + Y ** 2 <= 15 ** 2) & (Z >= 9) & (Z <= 48)
+    assert revisar("bexiga", bom, corpo, (3.0, 1.0, 1.0)) == ([], [], None)
+    ruim = bom.copy()
+    ruim[8] = False                                                   # corte faltando
+    ruim[5] &= ~(X[5] ** 2 + Y[5] ** 2 <= 9)                          # buraco
+    ruim |= ((X - 30) ** 2 + Y ** 2 <= 4) & (Z < 6)                   # pedaço solto
+    antes = ruim.copy()
+    corr, aten, nova = revisar("bexiga", ruim, corpo, (3.0, 1.0, 1.0))
+    assert (ruim == antes).all()                                      # a original não muda
+    txt = " ".join(corr)
+    assert "solto" in txt and "buraco" in txt and "faltando" in txt
+    assert (nova == bom).mean() > 0.999 and nova[8].any() and nova[5, 40, 40]
+    corr, _, nova = revisar("medula", bom, corpo, (3.0, 1.0, 1.0), lambda m: m & (X < 5), "regularizada")
+    assert corr and "regularizada" in corr[0] and not nova[:, :, x >= 5].any()

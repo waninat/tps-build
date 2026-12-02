@@ -172,6 +172,29 @@ def test_segmentacao_ia_le_o_rtstruct_da_rede(cli, monkeypatch, tmp_path):
     assert _ok(c.get("/api/info"))["ia"]["orgaos"]
 
 
+def test_revisao_cria_estrutura_ia_sem_mexer_na_original(cli, monkeypatch):
+    """Depois da segmentação a revisão confere cada estrutura; a que precisa de ajuste ganha uma cópia corrigida
+    com _IA no fim do nome e a original fica como veio. SRS-CON-055."""
+    from tps.app.servidor import SESSOES
+    from tps.ia import segmentacao as IA
+    c, sid, _ = cli
+    s = SESSOES[sid]
+    polys = list(s.estruturas["PTV_fantoma"].contornos)
+    zs = sorted({round(float(p[0, 2]), 2) for p in polys})
+    falta = zs[len(zs) // 2]
+    furado = [p for p in polys if round(float(p[0, 2]), 2) != falta]          # um corte sem contorno no meio
+    monkeypatch.setattr(IA, "segmentar", lambda arqs, orgaos, **k: {"urinary_bladder": furado, "prostate": polys})
+    r = _ok(c.post(f"/api/{sid}/contorno/ia", json={"orgaos": ["bexiga", "prostata"], "suavizar_mm": 0}))["contorno"]
+    rev = {x["estrutura"]: x for x in r["revisao"]}
+    assert rev["Bexiga"]["situacao"] == "corrigida" and rev["Bexiga"]["corrigida"] == "Bexiga_IA"
+    assert any("faltando" in t for t in rev["Bexiga"]["corrigidos"])
+    assert r["corrigidas"] == ["Bexiga_IA"] and "Prostata_IA" not in s.estruturas
+    assert any("sobrepõe" in t for t in rev["Prostata"]["atencao"])           # mesma forma nas duas: sobreposição
+    assert s.estruturas["Bexiga_IA"].mascara.sum() > s.estruturas["Bexiga"].mascara.sum()
+    r2 = _ok(c.post(f"/api/{sid}/contorno/ia", json={"orgaos": ["prostata"], "revisar": False}))["contorno"]
+    assert "revisao" not in r2
+
+
 def test_reto_do_colon_corta_na_retossigmoide():
     from tps.ia import posprocessamento as P
     x = y = np.arange(-100, 101, 2.0)

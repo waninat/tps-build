@@ -1063,7 +1063,7 @@ def contorno(sid: str, acao: str, d: dict = Body(...), u: dict = Depends(usuario
             z = d.get("reto_zmax_mm")
             try:
                 r = s.segmentar_ia(list(d.get("orgaos") or []), float(z) if z not in (None, "") else None,
-                                   float(d.get("suavizar_mm", 2.0) or 0.0))
+                                   float(d.get("suavizar_mm", 2.0) or 0.0), bool(d.get("revisar", True)))
             except MemoryError as e:
                 raise ErroUsuario("Memória insuficiente no contorno por IA: feche outros programas e peça menos órgãos "
                                   "por vez") from e

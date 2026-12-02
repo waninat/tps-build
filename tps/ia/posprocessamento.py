@@ -96,7 +96,7 @@ def lado(m: np.ndarray, corpo: np.ndarray, x: np.ndarray, esquerdo: bool) -> np.
 
 def mamas(m: np.ndarray, corpo: np.ndarray, x: np.ndarray, passo_mm: tuple, pele_mm: float = 8.0,
           fechar_mm: float = 5.0, hu: np.ndarray | None = None,
-          hu_gordura: tuple = (-250.0, -10.0)) -> tuple[np.ndarray, np.ndarray]:
+          hu_gordura: tuple = (-250.0, -10.0), acabamento: bool = True) -> tuple[np.ndarray, np.ndarray]:
     """Mama esquerda e direita a partir da classe única "breast" da IA. SRS-CON-046.
 
     - Separação por UM corte, no vale entre as duas mamas (mínimo do perfil lateral da máscara perto da linha média).
@@ -125,7 +125,7 @@ def mamas(m: np.ndarray, corpo: np.ndarray, x: np.ndarray, passo_mm: tuple, pele
     dz, dy, _ = (abs(float(v)) for v in passo_mm)
 
     def acabar(parte: np.ndarray, meia: np.ndarray) -> np.ndarray:
-        if not parte.any():
+        if not parte.any() or not acabamento:              # sem acabamento: só a separação dos lados
             return parte
         alcance = pele_mm + fechar_mm
         mg = int(np.ceil(alcance / min(dy, dx))) + 2
