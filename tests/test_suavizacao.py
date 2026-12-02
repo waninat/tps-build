@@ -124,3 +124,95 @@ def test_coracao_uma_peca_so_sem_entrar_no_pulmao():
     assert not (c & (hu < -350)).any() and not (c & eso).any()                   # nem pulmão nem esôfago
     assert (c & ~real).sum() / real.sum() < 0.03
     assert set(np.nonzero(c.any(axis=(1, 2)))[0]) <= set(np.nonzero(ia.any(axis=(1, 2)))[0])   # não cresce em z
+
+
+def test_traqueia_luz_inteira_sem_entrar_no_pulmao():
+    """IA marcou só parte da luz em alguns cortes → o contorno pega a luz toda, sem vazar para o pulmão. SRS-CON-048."""
+    from scipy import ndimage
+
+    from tps.ia.posprocessamento import traqueia
+    x = np.arange(-60, 61, 1.0)
+    z = np.arange(0, 30, 3.0)
+    Z, Y, X = np.meshgrid(z, x, x, indexing="ij")
+    luz = X ** 2 + Y ** 2 <= 9 ** 2
+    pulmao = (X - 35) ** 2 + Y ** 2 <= 18 ** 2
+    hu = np.where(luz | pulmao, -900.0, 40.0).astype(np.float32)
+    hu[(np.abs(Y) < 2) & (X > 0) & (X < 20)] = -900.0               # um brônquio liga a luz ao pulmão
+    ia = luz.copy()
+    ia[3] &= Y[3] < -2                                               # corte parcial: só a parte anterior
+    ia[6] &= (X[6] ** 2 + Y[6] ** 2 <= 4 ** 2)
+    t = traqueia(ia, hu, (3.0, 1.0, 1.0), [pulmao])
+    for k in (3, 6):
+        assert (t[k] & luz[k]).sum() / luz[k].sum() > 0.98
+        assert ndimage.label(t[k])[1] == 1
+    assert not (t & pulmao).any()
+    assert (t & ~luz).sum() / luz.sum() < 0.15                       # o brônquio entra só até o alcance
+
+
+def test_medula_regular_em_todos_os_cortes():
+    """Corte com ponta fina, reentrância ou vazamento → contorno redondo, do tamanho dos vizinhos, fora do osso. SRS-CON-049."""
+    from scipy import ndimage
+
+    from tps.ia.posprocessamento import medula
+    x = np.arange(-30, 31, 1.0)
+    z = np.arange(0, 45, 3.0)
+    Z, Y, X = np.meshgrid(z, x, x, indexing="ij")
+    canal = X ** 2 + Y ** 2 <= 7 ** 2
+    hu = np.where(X ** 2 + Y ** 2 <= 9 ** 2, 30.0, 600.0).astype(np.float32)     # osso em volta do canal
+    hu[(np.abs(Y) < 3) & (X > 0)] = 30.0                                         # forame
+    ia = canal.copy()
+    ia[4] |= (np.abs(Y[4]) < 3) & (X[4] > 0) & (X[4] < 25)                       # vazou pelo forame
+    ia[7] &= ~((X[7] + 4) ** 2 + (Y[7] + 4) ** 2 <= 9)                           # reentrância
+    ia[10] |= (np.abs(X[10]) < 1) & (Y[10] > 0) & (Y[10] < 14)                   # ponta fina para dentro do osso
+    m = medula(ia, hu, (3.0, 1.0, 1.0))
+    for k in range(len(z)):
+        assert ndimage.label(m[k])[1] == 1
+        assert 0.85 < m[k].sum() / canal[k].sum() < 1.25, k
+    assert not (m & (hu > 250)).any()
+
+
+def test_grandes_vasos_uma_peca_so_acima_do_coracao():
+    """Aorta ascendente, cava e artéria vizinhas → uma peça só, só acima do coração; a aorta descendente (longe)
+    fica de fora; sem ar, osso nem traqueia. SRS-CON-050."""
+    from scipy import ndimage
+
+    from tps.ia.posprocessamento import grandes_vasos
+    x = np.arange(-80, 81, 2.0)
+    z = np.arange(0, 90, 3.0)
+    Z, Y, X = np.meshgrid(z, x, x, indexing="ij")
+    cor = (Z < 45) & (X ** 2 + Y ** 2 <= 40 ** 2)
+    asc = (X ** 2 + (Y + 20) ** 2 <= 15 ** 2)
+    cava = ((X + 26) ** 2 + (Y + 10) ** 2 <= 8 ** 2)
+    desc = ((X - 30) ** 2 + (Y - 50) ** 2 <= 11 ** 2)
+    traq = ((X + 5) ** 2 + (Y - 12) ** 2 <= 9 ** 2)
+    vasos = (asc | cava | desc) & (Z < 81)
+    hu = np.full(X.shape, 40.0, np.float32)
+    hu[traq] = -900.0
+    g = grandes_vasos(vasos, cor, hu, z, (3.0, 2.0, 2.0), [traq], z_topo=75.0)
+    ks = np.nonzero(g.any(axis=(1, 2)))[0]
+    assert z[ks].min() >= 45 and z[ks].max() <= 75
+    for k in ks:
+        assert ndimage.label(g[k])[1] == 1
+        assert (g[k] & asc[k]).sum() == asc[k].sum() and (g[k] & cava[k]).sum() == cava[k].sum()
+    assert not (g & desc).any() and not (g & traq).any()
+    assert g[20, 31, 29]                                              # o vão entre a aorta e a cava entrou
+
+
+def test_mama_fecha_reentrancia_posterior_so_em_gordura():
+    """Mordida grande na borda posterior da mama fecha quando é gordura; músculo não entra. SRS-CON-046."""
+    from tps.ia.posprocessamento import mamas
+    x = np.arange(-200, 201, 2.0)
+    y = np.arange(-150, 151, 2.0)
+    z = np.arange(0, 60, 3.0)
+    Z, Y, X = np.meshgrid(z, y, x, indexing="ij")
+    tronco = (X / 150) ** 2 + (Y / 100) ** 2 <= 1
+    mama = ((X + 70) / 65) ** 2 + ((Y + 95) / 55) ** 2 <= 1
+    corpo = tronco | mama
+    hu = np.where(tronco, 50.0, -100.0).astype(np.float32)          # tronco = músculo; mama = gordura
+    ia = mama & ~tronco
+    mordida = ((X + 70) ** 2 + (Y + 78) ** 2 <= 22 ** 2) & ia       # reentrância junto à parede torácica
+    assert mordida.sum() > 0
+    _, d = mamas(ia & ~mordida, corpo, x, (3.0, 2.0, 2.0), hu=hu)
+    _, d0 = mamas(ia & ~mordida, corpo, x, (3.0, 2.0, 2.0))
+    assert (d & mordida).sum() / mordida.sum() > 0.9 > (d0 & mordida).sum() / mordida.sum()
+    assert (d & tronco & ~mama).sum() / ia.sum() < 0.08             # não avança no músculo

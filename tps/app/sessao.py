@@ -1891,13 +1891,34 @@ class Sessao:
                                                     "lung_upper_lobe_right", "lung_middle_lobe_right",
                                                     "lung_lower_lobe_right", "liver", "stomach", "trachea", "spinal_cord")]
                 v = P.coracao(v, self.ct.hu, passo, vizinhos)
+            elif pos == "grandes_vasos":              # uma peça só, só acima do coração
+                self.progresso = "IA: unindo os grandes vasos acima do coração…"
+                passo = (float(abs(cz[1] - cz[0])) if len(cz) > 1 else 3.0, float(abs(cy[1] - cy[0])),
+                         float(abs(cx[1] - cx[0])))
+                so_vasos = vol_de([c_ for c_ in cls if c_ != "heart"])
+                if so_vasos is None or not so_vasos.any():
+                    continue
+                aorta = vol_de(["aorta"])
+                ztopo = float(cz[aorta.any(axis=(1, 2))].max()) if aorta is not None and aorta.any() else None
+                vizinhos = [vol_de([c_]) for c_ in ("esophagus", "trachea", "spinal_cord")]
+                v = P.grandes_vasos(so_vasos, vol_de(["heart"]), self.ct.hu, cz, passo, vizinhos, ztopo)
+            elif pos in ("traqueia", "medula"):
+                passo = (float(abs(cz[1] - cz[0])) if len(cz) > 1 else 3.0, float(abs(cy[1] - cy[0])),
+                         float(abs(cx[1] - cx[0])))
+                if pos == "traqueia":                 # a luz inteira em cada corte
+                    pulmoes = [vol_de([c_]) for c_ in ("lung_upper_lobe_left", "lung_lower_lobe_left",
+                                                       "lung_upper_lobe_right", "lung_middle_lobe_right",
+                                                       "lung_lower_lobe_right")]
+                    v = P.traqueia(v, self.ct.hu, passo, pulmoes)
+                else:
+                    v = P.medula(v, self.ct.hu, passo)
             elif pos in ("lado_e", "lado_d") and cls == ["breast"]:
                 if "mamas" not in cache:                  # as duas saem juntas: um corte só, no vale entre elas
                     corpo = self._corpo_ct() if corpo is None else corpo
                     self.progresso = "IA: separando as mamas e levando o contorno até a pele…"
                     passo = (float(abs(cz[1] - cz[0])) if len(cz) > 1 else 3.0, float(abs(cy[1] - cy[0])),
                              float(abs(cx[1] - cx[0])))
-                    cache["mamas"] = P.mamas(v, corpo, cx, passo)
+                    cache["mamas"] = P.mamas(v, corpo, cx, passo, hu=self.ct.hu)
                 v = cache["mamas"][0 if pos == "lado_e" else 1]
             elif pos in ("lado_e", "lado_d"):
                 corpo = self._corpo_ct() if corpo is None else corpo

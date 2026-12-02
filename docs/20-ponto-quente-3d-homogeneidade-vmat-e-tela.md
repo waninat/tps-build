@@ -127,3 +127,12 @@ O caso exato do usuário (quente posterior) não foi reproduzido: faltam as opç
   `/api/{sid}/estrutura`): lista de operações na ordem — somar, subtrair, interseção —, cada estrutura com a sua
   margem (uniforme ou por direção, em mm; negativa contrai), "aplicar a todas", recorte na superfície do paciente
   (a N mm da pele) e substituição de uma estrutura derivada já existente. A janela fica aberta para a próxima.
+- **Contorno à mão**: segurar **Alt** apaga (pincel → borracha; polígono → polígono de apagar); vale para o traço
+  inteiro em que o Alt estava apertado no clique.
+- **Grandes vasos pela IA** (`posprocessamento.grandes_vasos`, órgão `grandes_vasos`): aorta, cava superior, veias
+  pulmonares, tronco e veias braquiocefálicas unidos numa peça só por corte, do topo do coração ao topo do arco
+  aórtico; sem ar, osso, traqueia, esôfago e medula. A aorta descendente (longe do grupo) fica de fora.
+- **Traqueia** (`posprocessamento.traqueia`): em cada corte o contorno cresce pelo ar ligado à máscara (até 14 mm),
+  sem entrar nos pulmões. **Medula** (`posprocessamento.medula`): abertura, maior peça, casco convexo, fora do
+  osso; corte com área > 1,5× a mediana dos vizinhos é limitado à forma deles.
+- **Mama**: reentrâncias da borda (dentro do casco convexo do corte) fecham quando o tecido é gordura.

@@ -1773,7 +1773,11 @@ async function verAuditoria() {
 // ------------------------------------------------------------------ ferramentas de contorno (corte axial)
 E.k = { traco: null, poli: [], mouse: null };
 function contornoAtivo() { return E.sid && $("#k-ativo").checked && $("#k-est").value; }
-function ferramentaK() { return document.querySelector("input[name=k-f]:checked").value; }
+function ferramentaK() {
+  const f = document.querySelector("input[name=k-f]:checked").value;
+  if (E.k && E.k.alt) { if (f === "pincel") return "borracha"; if (f === "poligono") return "poligono-"; }   // Alt segurado apaga
+  return f;
+}
 function mmAxial(ev) {
   const cv = $("#v-axial canvas"), r = cv.getBoundingClientRect();
   const T = transf("axial", r.width, r.height);
@@ -1788,12 +1792,21 @@ function iniciarContorno() {
   $("#k-raio").oninput = () => { $("#k-raio-t").textContent = $("#k-raio").value; desenharCorte("axial"); };
   cv.addEventListener("mousedown", (ev) => {
     if (!contornoAtivo() || ev.button !== 0 || ev.ctrlKey || E.modoVista) return;
+    E.k.alt = ev.altKey;
     const f = ferramentaK();
-    if (f === "pincel" || f === "borracha") { E.k.traco = [mmAxial(ev)]; ev.preventDefault(); }
+    if (f === "pincel" || f === "borracha") { E.k.traco = [mmAxial(ev)]; E.k.tracoApaga = f === "borracha"; ev.preventDefault(); }
   });
+  const alt = (ev) => {             // Alt segurado: o pincel vira borracha (e o polígono, polígono de apagar)
+    if (ev.key !== "Alt" || !contornoAtivo()) return;
+    ev.preventDefault();            // senão o Alt leva o foco para o menu da janela
+    const v = ev.type === "keydown";
+    if (E.k.alt !== v) { E.k.alt = v; desenharCorte("axial"); }
+  };
+  window.addEventListener("keydown", alt); window.addEventListener("keyup", alt);
+  window.addEventListener("blur", () => { E.k.alt = false; });
   cv.addEventListener("mousemove", (ev) => {
     if (!contornoAtivo()) { if (E.k.mouse) { E.k.mouse = null; desenharCorte("axial"); } return; }
-    E.k.mouse = mmAxial(ev);
+    E.k.mouse = mmAxial(ev); E.k.alt = ev.altKey;
     if (E.k.traco) E.k.traco.push(E.k.mouse);
     desenharCorte("axial");
   });
@@ -1801,15 +1814,15 @@ function iniciarContorno() {
   window.addEventListener("mouseup", () => {
     if (!E.k.traco) return;
     const pts = E.k.traco; E.k.traco = null;
-    tentar(() => enviarContorno({ ferramenta: "pincel", pontos: pts, raio_mm: +$("#k-raio").value, apagar: ferramentaK() === "borracha" }));
+    tentar(() => enviarContorno({ ferramenta: "pincel", pontos: pts, raio_mm: +$("#k-raio").value, apagar: !!E.k.tracoApaga }));
   });
   cv.addEventListener("click", (ev) => {
     if (!contornoAtivo() || !ferramentaK().startsWith("poligono")) return;
-    E.k.poli.push(mmAxial(ev)); desenharCorte("axial");
+    E.k.alt = ev.altKey; E.k.poli.push(mmAxial(ev)); desenharCorte("axial");
   });
   cv.addEventListener("dblclick", (ev) => {
     if (!contornoAtivo() || !ferramentaK().startsWith("poligono")) return;
-    ev.preventDefault();
+    ev.preventDefault(); E.k.alt = ev.altKey;
     const pts = E.k.poli.slice(); E.k.poli = [];
     if (pts.length >= 3) tentar(() => enviarContorno({ ferramenta: "poligono", pontos: pts, apagar: ferramentaK() === "poligono-" }));
     desenharCorte("axial");
@@ -1840,7 +1853,7 @@ function desenharContornoPreview(g, T) {
   }
   if (E.k.traco && E.k.traco.length > 1) {
     g.globalAlpha = 0.5; g.lineWidth = 2 * +$("#k-raio").value * T.s; g.lineCap = "round"; g.lineJoin = "round";
-    g.strokeStyle = f === "borracha" ? "#ff5050" : "#ffef5a"; g.beginPath();
+    g.strokeStyle = E.k.tracoApaga ? "#ff5050" : "#ffef5a"; g.beginPath();
     E.k.traco.forEach((p, i) => { const [x, y] = T.px(...p); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.stroke();
   }
   if (f.startsWith("poligono") && E.k.poli.length) {
