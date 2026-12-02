@@ -94,6 +94,68 @@ def lado(m: np.ndarray, corpo: np.ndarray, x: np.ndarray, esquerdo: bool) -> np.
     return out
 
 
+def mamas(m: np.ndarray, corpo: np.ndarray, x: np.ndarray, passo_mm: tuple, pele_mm: float = 8.0,
+          fechar_mm: float = 5.0) -> tuple[np.ndarray, np.ndarray]:
+    """Mama esquerda e direita a partir da classe única "breast" da IA. SRS-CON-046.
+
+    - Separação por UM corte, no vale entre as duas mamas (mínimo do perfil lateral da máscara perto da linha média).
+      A linha média do corpo corte a corte (função `lado`) cortava a ponta de uma mama quando o corpo é assimétrico.
+    - Cada mama é fechada (pedaços soltos e sulcos de até `fechar_mm` se juntam), preenchida e levada até a pele: entra
+      o tecido do corpo que está a até `pele_mm` da máscara E a até `pele_mm` da superfície.
+    passo_mm = (dz, dy, dx). Devolve (esquerda, direita); esquerda = +x (HFS)."""
+    vazio = np.zeros_like(m)
+    if not m.any():
+        return vazio, vazio
+    ks = np.nonzero(m.any(axis=(1, 2)))[0]
+    centros = [float(x[np.nonzero(corpo[k].any(axis=0))[0]].mean()) for k in ks if corpo[k].any()]
+    xc = float(np.median(centros)) if centros else float(x[np.nonzero(m.any(axis=(0, 1)))[0]].mean())
+    dx = abs(float(x[1] - x[0])) if len(x) > 1 else 1.0
+    perfil = ndimage.uniform_filter1d(m.sum(axis=(0, 1)).astype(float), max(1, int(round(5.0 / dx))))
+    jan = np.nonzero(np.abs(x - xc) <= 50.0)[0]
+    if len(jan):
+        custo = perfil[jan] + 1e-3 * perfil.max() * np.abs(x[jan] - xc) / 50.0      # empate: o mais perto da linha média
+        x_corte = float(x[jan[int(np.argmin(custo))]])
+    else:
+        x_corte = xc
+    crescente = x[-1] >= x[0]
+    lado_e = (x > x_corte) if crescente else (x >= x_corte)
+    dz, dy, _ = (abs(float(v)) for v in passo_mm)
+
+    def acabar(parte: np.ndarray, meia: np.ndarray) -> np.ndarray:
+        if not parte.any():
+            return parte
+        mg = int(np.ceil((pele_mm + fechar_mm) / min(dy, dx))) + 2
+        kk, jj, ii = np.nonzero(parte)
+        mz = int(np.ceil((pele_mm + fechar_mm) / max(dz, 1e-3))) + 1
+        k0, k1 = max(0, kk.min() - mz), min(parte.shape[0], kk.max() + mz + 1)
+        j0, j1 = max(0, jj.min() - mg), min(parte.shape[1], jj.max() + mg + 1)
+        i0, i1 = max(0, ii.min() - mg), min(parte.shape[2], ii.max() + mg + 1)
+        p = parte[k0:k1, j0:j1, i0:i1]
+        c = corpo[k0:k1, j0:j1, i0:i1]
+        amostra = (dz, dy, dx)
+        # fechamento: dilata e contrai por distância (elipsoide em mm, respeita a espessura do corte)
+        dil = ndimage.distance_transform_edt(~p, sampling=amostra) <= fechar_mm
+        fechada = ndimage.distance_transform_edt(dil, sampling=amostra) > fechar_mm
+        p = (p | fechada) & c
+        lab, n = ndimage.label(p)                          # restos soltos pequenos saem
+        if n > 1:
+            t = ndimage.sum(p, lab, range(1, n + 1))
+            p = np.isin(lab, [q + 1 for q in range(n) if t[q] >= 0.05 * t.max()])
+        # até a pele: tecido do corpo perto da máscara e perto da superfície (a borda do recorte não conta como pele)
+        fundo = np.pad(c, 1, constant_values=True)
+        fundo[1:-1, 1:-1, 1:-1] = c
+        prof = ndimage.distance_transform_edt(fundo, sampling=amostra)[1:-1, 1:-1, 1:-1]
+        perto = ndimage.distance_transform_edt(~p, sampling=amostra) <= pele_mm
+        p = p | (c & perto & (prof <= pele_mm))
+        for k in range(p.shape[0]):
+            if p[k].any():
+                p[k] = ndimage.binary_fill_holes(p[k])
+        out = np.zeros_like(parte)
+        out[k0:k1, j0:j1, i0:i1] = p & c
+        return out & meia[None, None, :]
+    return acabar(m & lado_e[None, None, :], lado_e), acabar(m & ~lado_e[None, None, :], ~lado_e)
+
+
 def envelope_alcas(alcas: np.ndarray, passo_mm: tuple, fechar_mm: float = 12.0) -> np.ndarray:
     """Envelope das alças (delgado + duodeno + cólon): fechamento morfológico por corte (preenche o espaço entre as
     alças, como o contorno RTOG da bolsa intestinal) e buracos preenchidos. Feito corte a corte (pouca memória)."""

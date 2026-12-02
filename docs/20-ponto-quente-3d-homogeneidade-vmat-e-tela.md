@@ -117,3 +117,6 @@ O caso exato do usuário (quente posterior) não foi reproduzido: faltam as opç
 - **Apagar TC / paciente** (`/api/casos/{cid}/apagar`, `/api/pacientes/apagar`): senha; a pasta do caso vai para
   `casos_lixeira` e os planos salvos que dependem dela para a lixeira de planos; plano aprovado ou paciente aberto
   impedem. A série fica em `series_apagadas`: a automação não a recebe de novo; carregar a pasta à mão traz de volta.
+- **Mamas pela IA** (`posprocessamento.mamas`): a classe única "breast" é separada por um corte só, no vale entre as
+  duas mamas (a linha média do corpo corte a corte cortava a ponta de uma mama em corpo assimétrico); cada mama é
+  fechada (5 mm), preenchida e levada até a pele (tecido a ≤ 8 mm da máscara e ≤ 8 mm da superfície).

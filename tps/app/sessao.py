@@ -1836,6 +1836,14 @@ class Sessao:
                 ks = np.nonzero(v.any(axis=(1, 2)))[0]
                 v = v.copy()
                 v[np.abs(cz - max(cz[ks])) > IA.CABECA_FEMORAL_MM] = False
+            elif pos in ("lado_e", "lado_d") and cls == ["breast"]:
+                if "mamas" not in cache:                  # as duas saem juntas: um corte só, no vale entre elas
+                    corpo = self._corpo_ct() if corpo is None else corpo
+                    self.progresso = "IA: separando as mamas e levando o contorno até a pele…"
+                    passo = (float(abs(cz[1] - cz[0])) if len(cz) > 1 else 3.0, float(abs(cy[1] - cy[0])),
+                             float(abs(cx[1] - cx[0])))
+                    cache["mamas"] = P.mamas(v, corpo, cx, passo)
+                v = cache["mamas"][0 if pos == "lado_e" else 1]
             elif pos in ("lado_e", "lado_d"):
                 corpo = self._corpo_ct() if corpo is None else corpo
                 v = P.lado(v, corpo, cx, pos == "lado_e")

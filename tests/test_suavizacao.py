@@ -62,3 +62,36 @@ def test_envelope_das_alcas_preenche_entre_alcas():
     e = envelope_alcas(m, (3.0, 1.0, 1.0), fechar_mm=12.0)
     assert e[1, 40, 40] and e[1, 30, 40] and not e[0].any()          # o espaço entre as alças entra na bolsa
     assert e[1].sum() > 1.5 * m[1].sum() and not e[1, 5, 5]
+
+
+def test_mamas_um_corte_no_vale_e_contorno_ate_a_pele():
+    """Classe única "breast" da IA → mama E e D: corpo assimétrico não corta a ponta de uma mama; pedaços soltos se
+    juntam; o contorno vai até a pele. SRS-CON-046."""
+    from scipy import ndimage
+
+    from tps.ia.posprocessamento import lado, mamas
+    x = np.arange(-200, 201, 2.0)
+    y = np.arange(-150, 151, 2.0)
+    z = np.arange(0, 60, 3.0)
+    Z, Y, X = np.meshgrid(z, y, x, indexing="ij")
+    tronco = (X / 150) ** 2 + (Y / 100) ** 2 <= 1
+    md = ((X + 70) / 65) ** 2 + ((Y + 95) / 55) ** 2 <= 1          # mama direita (−x), anterior (−y)
+    me = ((X - 80) / 55) ** 2 + ((Y + 95) / 45) ** 2 <= 1
+    braco = ((X - 185) / 30) ** 2 + (Y / 40) ** 2 <= 1             # só um braço ao lado: corpo assimétrico
+    corpo = tronco | md | me | braco
+    pele = ndimage.distance_transform_edt(corpo, sampling=(3.0, 2.0, 2.0))
+    ia = (md | me) & ~tronco & (pele > 5.0)                        # a IA para a 5 mm da pele
+    ia &= ~((np.abs(X + 30) < 3) & md)                             # sulco que divide a mama direita
+    antes_e, antes_d = lado(ia, corpo, x, True), lado(ia, corpo, x, False)
+    e, d = mamas(ia, corpo, x, (3.0, 2.0, 2.0))
+    k = 10
+    assert ndimage.label(d[k])[1] == 1 and ndimage.label(e[k])[1] == 1          # cada mama é uma peça só
+    assert not (e & d).any() and d[:, :, x > 10].sum() == 0 and e[:, :, x < 0].sum() == 0
+    alvo_d, alvo_e = md & ~tronco, me & ~tronco
+    for m_, alvo, antes in ((d, alvo_d, antes_d), (e, alvo_e, antes_e)):
+        assert (m_ & ~corpo).sum() == 0
+        assert pele[m_].min() <= 2.1                                # chega à pele (antes: > 5 mm)
+        assert (m_ & alvo).sum() / alvo.sum() > 0.93                # cobre a mama inteira, com a casca e o sulco
+        assert (m_ & ~alvo).sum() / alvo.sum() < 0.12               # sem se espalhar pelo tronco
+    assert (antes_d & alvo_d).sum() < 0.9 * (d & alvo_d).sum()      # o método antigo perdia a casca e a ponta
+    assert ndimage.label(antes_d[k])[1] > 1                         # e deixava a mama direita dividida
