@@ -22,6 +22,7 @@ Nada é aprovado nem exportado automaticamente.
 """
 from __future__ import annotations
 
+import os
 import datetime as dt
 import queue
 import re
@@ -368,9 +369,16 @@ def receber_serie(arquivos: list[Path], ds) -> str:
             return idx["series"][serie]
         cid = _id_caso(ds)
         pasta = _pasta_casos() / cid
-        pasta.mkdir(parents=True)
-        for f in arquivos:
-            shutil.copy2(f, pasta / f.name)
+        nova = not pasta.exists()
+        pasta.mkdir(parents=True, exist_ok=True)
+        try:
+            for f in arquivos:
+                shutil.copy2(f, pasta / f.name)
+        except OSError:
+            # arquivo sumiu ou ainda está sendo escrito: não deixa um caso pela metade (a varredura tenta de novo)
+            if nova and not (pasta / "caso.yaml").exists():
+                shutil.rmtree(pasta, ignore_errors=True)
+            raise
         idx.setdefault("series", {})[serie] = cid
         idx.setdefault("referenciais", {})[str(getattr(ds, "FrameOfReferenceUID", ""))] = cid
         idx.setdefault("estudos", {})[str(getattr(ds, "StudyInstanceUID", ""))] = cid
@@ -1144,10 +1152,13 @@ def varrer(pasta: Path, estabilizar_s: float) -> list[tuple]:
     """Lê os DICOM novos da pasta; devolve as séries de TC prontas e os RTSTRUCT novos."""
     series: dict[str, dict] = _estado.setdefault("_series", {})
     rts = []
-    for f in pasta.rglob("*"):
-        if not f.is_file():
-            continue
+    # os.walk ignora as pastas que somem ou não abrem no meio da varredura (cópia em andamento, pasta renomeada):
+    # com rglob, um erro desses abortava a varredura inteira ("varredura: [WinError 3] …")
+    arquivos = (Path(raiz) / n for raiz, _, nomes in os.walk(str(pasta), onerror=lambda e: None) for n in nomes)
+    for f in arquivos:
         try:
+            if not f.is_file():
+                continue
             st = f.stat()
         except OSError:
             continue
@@ -1175,6 +1186,19 @@ def varrer(pasta: Path, estabilizar_s: float) -> list[tuple]:
     return prontas, rts
 
 
+def _devolver_serie(arquivos: list, ds) -> None:
+    """Série que não pôde ser copiada volta para a espera; os arquivos que sumiram são esquecidos (se voltarem,
+    são lidos de novo)."""
+    existem = set()
+    for a in arquivos:
+        if Path(a).exists():
+            existem.add(a)
+        else:
+            _vistos.pop(str(a), None)
+    if existem:
+        _estado.setdefault("_series", {})[str(ds.SeriesInstanceUID)] = {"arquivos": existem, "ultimo": time.time(), "ds": ds}
+
+
 def _laco_varredura(ger: int):
     while not _parar.is_set() and ger == _geracao[0]:
         cfg = config()
@@ -1188,10 +1212,21 @@ def _laco_varredura(ger: int):
                 prontas, rts = varrer(pasta, float(cfg.get("estabilizar_s", 60)))
                 ja = _indice().get("series", {})
                 for arqs, ds in prontas:
-                    if str(ds.SeriesInstanceUID) not in ja:
+                    if str(ds.SeriesInstanceUID) in ja:
+                        continue
+                    try:
                         receber_serie(arqs, ds)
+                    except Exception as e:  # noqa: BLE001
+                        # a série não se perde: volta para a espera e é copiada na próxima varredura
+                        _devolver_serie(arqs, ds)
+                        _log(f"TC de {getattr(ds, 'PatientID', '?')} ainda não pôde ser copiada ({e}); "
+                             "tento de novo na próxima varredura")
                 for f, ds in rts:
-                    receber_rtstruct(f, ds)
+                    try:
+                        receber_rtstruct(f, ds)
+                    except Exception as e:  # noqa: BLE001
+                        _vistos.pop(str(f), None)
+                        _log(f"RTSTRUCT {f.name}: {e}; tento de novo na próxima varredura")
         except Exception as e:  # noqa: BLE001
             _log(f"varredura: {e}")
         _parar.wait(max(5.0, float(cfg.get("intervalo_s", 30))))

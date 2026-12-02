@@ -150,3 +150,49 @@ def test_body_com_voi_e_suavizado(amb):
                                                                  "suavizar_mm": 2}))
     v = {e["nome"]: e["volume_cc"] for e in cortado["estruturas"]}
     assert 0.3 * v["B1"] < v["B2"] < 0.75 * v["B1"]          # a borda posterior do VOI corta o corpo
+
+
+def test_serie_que_falha_na_copia_nao_se_perde(amb, monkeypatch):
+    """Arquivo que some no meio da cópia: nada de caso pela metade, e a série volta para a espera. SRS-AUT-004."""
+    import shutil as sh
+
+    from tps.app import automacao as AU
+    c, home, entrada, _ = amb
+    outra = home / "entrada2" / "exame"                          # outra série (a do fixture já foi recebida)
+    outra.mkdir(parents=True)
+    uid = pydicom.uid.generate_uid()
+    for f in sorted(entrada.glob("*"))[:6]:
+        d = pydicom.dcmread(str(f), force=True)
+        if d.get("Modality") != "CT":
+            continue
+        d.SeriesInstanceUID, d.PatientID, d.FrameOfReferenceUID = uid, "OUTRO1", uid + ".1"
+        d.StudyInstanceUID = uid + ".2"
+        d.save_as(str(outra / f.name))
+    prontas, _ = AU.varrer(outra.parent, 0)
+    arqs, ds = prontas[0]
+    cid = AU._id_caso(ds)
+    copia = sh.copy2
+    falhar = {"n": 3}
+
+    def copy2(a, b, **k):
+        falhar["n"] -= 1
+        if falhar["n"] == 0:
+            raise FileNotFoundError(3, "O sistema não pode encontrar o caminho especificado")
+        return copia(a, b, **k)
+    monkeypatch.setattr(AU.shutil, "copy2", copy2)
+    with pytest.raises(OSError):
+        AU.receber_serie(arqs, ds)
+    assert not (AU._pasta_casos() / cid).exists()                # nada pela metade
+    assert str(ds.SeriesInstanceUID) not in AU._indice().get("series", {})
+    AU._devolver_serie(arqs, ds)
+    monkeypatch.setattr(AU.shutil, "copy2", copia)
+    prontas, _ = AU.varrer(outra.parent, 0)                      # a série voltou para a espera
+    assert len(prontas) == 1 and len(prontas[0][0]) == len(arqs)
+    assert AU.receber_serie(*prontas[0]) == cid
+    assert (AU._pasta_casos() / cid / "caso.yaml").exists()
+
+
+def test_varredura_ignora_pasta_que_some(amb, monkeypatch):
+    from tps.app import automacao as AU
+    c, home, entrada, _ = amb
+    assert AU.varrer(entrada.parent / "nao_existe", 0) == ([], [])
