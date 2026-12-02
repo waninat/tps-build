@@ -468,6 +468,7 @@ def caso_abrir_recebido(cid: str, d: dict = Body(default={}), u: dict = Depends(
         else:
             s.carregar_ct(c["pasta"], voxel_mm=float(d.get("voxel_mm") or 3.0), sem_rtstruct=True)
     SESSOES[s.id] = s
+    automacao.marcar_importado(cid, u.get("login", "?"))       # sai de "recebidos" e passa a "em andamento"
     auditar(u, "caso_recebido_aberto", s, caso=cid, plano=d.get("plano"))
     return s.resumo()
 
@@ -1229,7 +1230,17 @@ def aprovar(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s.aprovar(a["login"], PAPEIS[a["papel"]], d.get("justificativa", ""), a["papel"] in PODE_EXPORTAR)
     auditar(u, "plano_aprovado", s, hash=s.plano.aprovacao["hash"],
             justificativa_um=(s.plano.aprovacao.get("conferencia_um_justificativa") or {}).get("justificativa"))
+    _caso_aprovado(s, a["login"], True)
     return s.resumo()
+
+
+def _caso_aprovado(s, por: str, aprovado: bool) -> None:
+    """Plano aprovado: o caso sai das listas de trabalho (recebidos / em andamento) e fica só nos pacientes."""
+    try:
+        from tps.app import automacao
+        automacao.marcar_plano_aprovado(getattr(s, "pasta_ct", None), s.plano.rotulo, por, aprovado)
+    except Exception:  # noqa: BLE001  (a lista de casos não pode impedir a aprovação)
+        pass
 
 
 @app.post("/api/{sid}/desaprovar")
@@ -1238,6 +1249,7 @@ def desaprovar(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     a = banco().assinar(u, d.get("senha", ""), PODE_APROVAR, "desaprovar planos")
     s.desaprovar(a["login"], d.get("motivo", ""))
     auditar(u, "plano_desaprovado", s, motivo=d.get("motivo", ""))
+    _caso_aprovado(s, a["login"], False)
     return s.resumo()
 
 

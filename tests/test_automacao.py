@@ -196,3 +196,66 @@ def test_varredura_ignora_pasta_que_some(amb, monkeypatch):
     from tps.app import automacao as AU
     c, home, entrada, _ = amb
     assert AU.varrer(entrada.parent / "nao_existe", 0) == ([], [])
+
+
+def _serie(home, nome, n=8, pular=()):
+    """Cópia da série do fantoma com outro paciente/série; `pular` = índices de cortes que ficam de fora."""
+    orig = sorted((home / "fantoma").glob("*"))
+    cts = [f for f in orig if pydicom.dcmread(str(f), stop_before_pixels=True, force=True).get("Modality") == "CT"]
+    cts.sort(key=lambda f: float(pydicom.dcmread(str(f), stop_before_pixels=True, force=True).ImagePositionPatient[2]))
+    pasta = home / nome / "exame"
+    pasta.mkdir(parents=True)
+    uid = pydicom.uid.generate_uid()
+    fora = []
+    for k, f in enumerate(cts[:n]):
+        d = pydicom.dcmread(str(f), force=True)
+        d.SeriesInstanceUID, d.PatientID, d.FrameOfReferenceUID, d.StudyInstanceUID = uid, nome.upper(), uid + ".1", uid + ".2"
+        if k in pular:
+            fora.append((d, pasta / f.name))
+        else:
+            d.save_as(str(pasta / f.name))
+    return pasta, fora
+
+
+def test_serie_com_cortes_faltando_espera_e_depois_completa(amb, monkeypatch):
+    """Cópia interrompida: a série com buraco espera o resto; se já virou caso, ganha os cortes depois. SRS-AUT-005."""
+    from tps.app import automacao as AU
+    c, home, _, _ = amb
+    assert AU._buracos([0, 3, 6, 9]) == "" and "2 corte" in AU._buracos([0, 3, 12, 15, 18])
+    pasta, fora = _serie(home, "incompleta", n=8, pular=(3, 4))
+    assert AU.varrer(pasta.parent, 0)[0] == []                   # com buraco: não vira caso ainda
+    assert any("incompleta" in x for x in AU.estado()["log"])
+    monkeypatch.setattr(AU, "ESPERA_INCOMPLETA_S", 0.0)          # passou o tempo de espera: recebe assim mesmo
+    prontas, _ = AU.varrer(pasta.parent, 0)
+    cid = AU.receber_serie(*prontas[0])
+    assert AU._ler_caso(cid)["cortes"] == 6
+    from tps.imaging.ct import read_ct_series
+    with pytest.raises(ValueError, match="TC incompleta: faltam 2 corte"):
+        read_ct_series(AU._pasta_casos() / cid)
+    for d, destino in fora:                                      # o resto chega
+        d.save_as(str(destino))
+    prontas, _ = AU.varrer(pasta.parent, 0)
+    assert AU.receber_serie(*prontas[0]) == cid
+    assert AU._ler_caso(cid)["cortes"] == 8
+    read_ct_series(AU._pasta_casos() / cid)                      # agora abre
+
+
+def test_listas_recebidos_andamento_e_concluidos(amb):
+    """Recebido → (abrir) em andamento → (plano aprovado) só em Pacientes. SRS-AUT-020."""
+    from tps.app import automacao as AU
+    c, home, _, _ = amb
+    pasta, _ = _serie(home, "listas", n=8)
+    prontas, _ = AU.varrer(pasta.parent, 0)
+    cid = AU.receber_serie(*prontas[0])
+    lista = lambda: next(x["lista"] for x in _ok(c.get("/api/casos")) if x["id"] == cid)   # noqa: E731
+    assert lista() == "recebidos"
+    AU.marcar_importado(cid, "fisico.teste")
+    assert lista() == "andamento" and AU._ler_caso(cid)["importado"]["por"] == "fisico.teste"
+    AU.marcar_plano_aprovado(AU._pasta_casos() / cid, "P1", "fisico.teste")
+    assert lista() == "concluidos"
+    assert any(p["id"] == "LISTAS" for p in _ok(c.get("/api/pacientes")))          # continua nos pacientes
+    AU.marcar_plano_aprovado(AU._pasta_casos() / cid, "OUTRO", "fisico.teste", aprovado=False)
+    assert lista() == "concluidos"                               # desaprovar outro plano não muda nada
+    AU.marcar_plano_aprovado(AU._pasta_casos() / cid, "P1", "fisico.teste", aprovado=False)
+    assert lista() == "andamento"
+    assert AU.lista_do_caso({"estado": "aberto à mão"}) == "andamento"

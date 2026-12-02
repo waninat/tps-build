@@ -439,3 +439,5 @@ button.ligado { background: var(--acento2); border-color: var(--acento2); color:
 .pac-item button { min-width: 190px; text-align: left; }
 .tab-doca button.olho { padding: 0 4px; opacity: .35; border-color: transparent; background: transparent; }
 .tab-doca button.olho.ligado { opacity: 1; }
+.abas-casos { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.abas-casos button.ligado { border-color: var(--acento); color: var(--acento); }

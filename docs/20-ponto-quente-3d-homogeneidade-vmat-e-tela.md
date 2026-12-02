@@ -97,3 +97,16 @@ O caso exato do usuário (quente posterior) não foi reproduzido: faltam as opç
 | Pulmão D V8Gy / média | 14,3% / 4,1 Gy | 34,5% / 7,9 | 14,5% / 4,15 |
 | Coração média | 0,79 Gy | 2,89 | 1,00 |
 | Mama contralateral média | 0,80 Gy | 1,59 | 1,09 |
+
+## Pasta de entrada e listas de casos (depois da 0.9.16)
+
+- `estado()` não devolve mais as chaves internas (`_series` guardava cabeçalhos DICOM: "Erro interno" na tela
+  enquanto uma TC estabilizava).
+- Varredura com `os.walk` (pasta que some no meio não aborta a varredura); série que falha na cópia volta para a
+  espera, sem caso pela metade.
+- **Série com cortes faltando**: `varrer` guarda a posição de cada corte; com buraco, a série espera o resto por até
+  15 min (`ESPERA_INCOMPLETA_S`) e avisa no log. Série já recebida ganha os cortes que chegarem depois
+  (`receber_serie`) e o contorno volta para a fila. `read_ct_series` diz "TC incompleta: faltam N corte(s)…".
+- **Listas** (`lista_do_caso`): *recebidos* até alguém abrir no TPS (`importado`); *em andamento* daí até um plano
+  ser aprovado (`plano_aprovado`, gravado por `/aprovar`; `/desaprovar` devolve para em andamento); depois só em
+  Pacientes. A janela *Casos* tem as duas abas.

@@ -2742,32 +2742,47 @@ async function janelaTarefas() {
   const tm = setInterval(async () => { const t = await atualizarTarefas(); if (t && !$("#modal").classList.contains("oculto") && $("#modal-titulo").textContent === "Tarefas em segundo plano") desenhar(t); }, 3000);
   try { await pr; } finally { clearInterval(tm); }
 }
-async function janelaCasos() {
-  const lista = await api("GET", "/api/casos");
+async function janelaCasos(aba) {
+  // Duas listas de trabalho: "Recebidos" (chegaram pela automação e ninguém abriu ainda) e "Em andamento" (já
+  // importados: em que fase estão). Com um plano aprovado o caso sai daqui e fica só em Pacientes.
+  const todos = await api("GET", "/api/casos");
+  const rec = todos.filter(c => c.lista === "recebidos"), and = todos.filter(c => c.lista === "andamento");
+  aba = aba || (rec.length || !and.length ? "recebidos" : "andamento");
+  const lista = aba === "recebidos" ? rec : and;
+  const quando = (t) => esc(String(t || "").replace("T", " ").slice(0, 16));
   const linhas = lista.map(c => `<tr><td>${esc(c.paciente || "")}<div class="pequeno-txt">${esc(c.paciente_id || "")} · ${esc(c.id)}</div></td>
-    <td>${esc(c.estado || "")}${c.sitio ? `<div class="pequeno-txt">sítio: ${esc(c.sitio)}</div>` : ""}</td>
+    <td><b>${esc(c.estado || "")}</b>${c.sitio ? `<div class="pequeno-txt">sítio: ${esc(c.sitio)}</div>` : ""}
+      <div class="pequeno-txt">${aba === "andamento" && c.importado ? `importado por ${esc(c.importado.por || "")} em ${quando(c.importado.quando)} · ` : ""}atualizado ${quando(c.atualizado)}</div></td>
     <td>${(c.ptvs || []).map(esc).join("<br>")}</td>
     <td>${(c.planos || []).map(p => `<div><button class="pequeno" data-abrir-plano="${esc(c.id)}" data-plano="${esc(p.rotulo)}" ${p.arquivo ? "" : "disabled"}>${esc(p.rotulo)}</button>
       <span class="pequeno-txt">${esc(p.tecnica || "")} · ${esc(p.estado || "")}${p.hi != null ? ` · HI ${p.hi}` : ""}${p.v95 != null ? ` · V95 ${p.v95}%` : ""}${(p.tentativas || []).length ? ` · tentativa ${p.escolhida || "?"}/${p.tentativas.length}` : ""}${p.parecer && p.parecer.aval ? ` · IA: ${esc(AVAL[p.parecer.aval] || p.parecer.aval)}` : ""}</span>
       ${p.parecer && p.parecer.resumo ? `<div class="pequeno-txt">${esc(p.parecer.resumo)}</div>` : ""}</div>`).join("")}</td>
-    <td><button class="pequeno" data-abrir-caso="${esc(c.id)}">Abrir TC</button>
+    <td><button class="pequeno ${aba === "recebidos" ? "primario" : ""}" data-abrir-caso="${esc(c.id)}" title="abre a TC com as estruturas mais recentes${aba === "recebidos" ? "; o caso passa para Em andamento" : ""}">${aba === "recebidos" ? "Importar (abrir TC)" : "Abrir TC"}</button>
       <button class="pequeno" data-etapa="contornar" data-caso="${esc(c.id)}" title="refaz o contorno automático">Recontornar</button>
       <button class="pequeno" data-etapa="planejar" data-caso="${esc(c.id)}" title="faz os planos que faltam">Planejar</button>
       <button class="pequeno" data-etapa="planejar" data-tec="3D" data-caso="${esc(c.id)}" title="faz (ou refaz) só o plano 3D automático, em segundo plano">3D auto</button>
       <button class="pequeno" data-etapa="planejar" data-tec="VMAT" data-caso="${esc(c.id)}" title="faz (ou refaz) só o plano VMAT automático, em segundo plano">VMAT auto</button></td></tr>`).join("");
-  const pr = modal("Casos recebidos", lista.length ? `<table class="tabela-casos"><thead><tr><th>Paciente</th><th>Estado</th><th>PTVs</th><th>Planos</th><th></th></tr></thead>
-    <tbody>${linhas}</tbody></table>` : `<p>Nenhum caso ainda. Ligue a automação em Ferramentas › Automação (pasta de entrada ou receptor DICOM).</p>`,
-    { ok: "Fechar", cancelar: false });
+  const vazio = aba === "recebidos"
+    ? `<p>Nenhum caso esperando importação. As TCs que chegam pela automação (pasta de entrada ou receptor DICOM) aparecem aqui até alguém abrir.</p>`
+    : `<p>Nenhum caso em andamento. Um caso entra aqui quando é importado e sai quando um plano é aprovado (continua em Pacientes).</p>`;
+  const pr = modal("Casos", `<div class="abas-casos"><button class="pequeno ${aba === "recebidos" ? "ligado" : ""}" data-aba-casos="recebidos">Recebidos (${rec.length})</button>
+      <button class="pequeno ${aba === "andamento" ? "ligado" : ""}" data-aba-casos="andamento">Em andamento (${and.length})</button>
+      <span class="pequeno-txt">plano aprovado: o caso sai destas listas e fica em Pacientes</span></div>
+    ${lista.length ? `<table class="tabela-casos"><thead><tr><th>Paciente</th><th>${aba === "andamento" ? "Fase" : "Estado"}</th><th>PTVs</th><th>Planos</th><th></th></tr></thead>
+    <tbody>${linhas}</tbody></table>` : vazio}`, { ok: "Fechar", cancelar: false });
   $("#modal .caixa").classList.add("larga");
   const fechar = () => { $("#modal-ok").click(); };
+  let outra = null;
+  $$("[data-aba-casos]").forEach(b => b.onclick = () => { outra = b.dataset.abaCasos; fechar(); });
   $$("[data-abrir-caso]").forEach(b => b.onclick = () => tentar(async () => {
-    const r = await api("POST", `/api/casos/${encodeURIComponent(b.dataset.abrirCaso)}/abrir`, {}, "Abrindo o caso…"); fechar(); await abrirCaso(r); }));
+    const r = await api("POST", `/api/casos/${encodeURIComponent(b.dataset.abrirCaso)}/abrir`, { voxel_mm: voxelPadrao() }, "Abrindo o caso…"); fechar(); await abrirCaso(r); }));
   $$("[data-abrir-plano]").forEach(b => b.onclick = () => tentar(async () => {
     const r = await api("POST", `/api/casos/${encodeURIComponent(b.dataset.abrirPlano)}/abrir`, { plano: b.dataset.plano }, "Abrindo o plano…"); fechar(); await abrirCaso(r); }));
   $$("[data-etapa]").forEach(b => b.onclick = () => tentar(async () => {
     await api("POST", `/api/casos/${encodeURIComponent(b.dataset.caso)}/${b.dataset.etapa}`, b.dataset.tec ? { tecnicas: [b.dataset.tec], forcar: true } : {});
     aviso("Na fila: acompanhe em ⏳ Tarefas", true); atualizarTarefas(); }));
   try { await pr; } finally { $("#modal .caixa").classList.remove("larga"); }
+  if (outra) return janelaCasos(outra);
 }
 async function janelaAutomacao() {
   const e = await api("GET", "/api/automacao"), c = e.config, pl = c.plano, ts = pl.tecnica_por_sitio || {};

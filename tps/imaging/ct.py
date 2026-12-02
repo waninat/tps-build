@@ -58,6 +58,12 @@ def read_ct_series(folder: str | Path, pattern: str = "*") -> CTVolume:
     z = np.array([float(np.dot(normal, d.ImagePositionPatient)) for d in slices])
     dz = np.diff(z)
     if len(z) > 1 and (np.ptp(dz) > 0.01 or np.any(dz <= 0)):
+        passo = float(np.median(dz))
+        if passo > 0 and np.all(dz > 0) and np.all(np.abs(dz / passo - np.round(dz / passo)) < 0.05):
+            k = int(np.argmax(dz))                       # múltiplos do passo: são cortes faltando (cópia incompleta)
+            n = int(np.round(dz / passo).sum() - len(dz))
+            raise ValueError(f"TC incompleta: faltam {n} corte(s) na série (por exemplo entre z = {z[k]:g} e "
+                             f"{z[k + 1]:g} mm; cortes de {passo:g} mm). Copie a série inteira de novo")
         raise ValueError(f"Espaçamento entre cortes não uniforme: {np.unique(np.round(dz, 3))}")
 
     frs = {str(getattr(d, "FrameOfReferenceUID", "")) for d in slices}

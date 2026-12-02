@@ -320,8 +320,39 @@ def casos() -> list[dict]:
         d["id"] = f.parent.name
         d["pasta"] = str(f.parent)
         d.pop("eventos", None)
+        d["lista"] = lista_do_caso(d)
         out.append(d)
     return sorted(out, key=lambda d: d.get("atualizado", ""), reverse=True)
+
+
+def lista_do_caso(d: dict) -> str:
+    """Em que lista o caso aparece: "recebidos" até alguém abrir no TPS (importar); "andamento" daí até um plano ser
+    aprovado; "concluidos" depois (só na lista de todos os pacientes). TC carregada à mão já nasce importada."""
+    if d.get("plano_aprovado"):
+        return "concluidos"
+    if d.get("importado") or str(d.get("estado") or "").startswith("aberto à mão"):
+        return "andamento"
+    return "recebidos"
+
+
+def marcar_importado(cid: str, por: str) -> None:
+    d = _ler_caso(cid)
+    if d and not d.get("importado"):
+        _gravar_caso(cid, importado={"por": por, "quando": dt.datetime.now().isoformat(timespec="seconds")},
+                     evento=f"importado para o TPS por {por}")
+
+
+def marcar_plano_aprovado(pasta_ct, rotulo: str, por: str, aprovado: bool = True) -> None:
+    """Plano aprovado (ou desaprovado) na sessão: o caso sai das listas de trabalho (ou volta para "em andamento")."""
+    cid = caso_da_pasta(pasta_ct) if pasta_ct else None
+    if not cid:
+        return
+    if aprovado:
+        _gravar_caso(cid, plano_aprovado={"rotulo": rotulo, "por": por, "quando": dt.datetime.now().isoformat(timespec="seconds")},
+                     importado=_ler_caso(cid).get("importado") or {"por": por, "quando": dt.datetime.now().isoformat(timespec="seconds")},
+                     evento=f"plano {rotulo} aprovado por {por}")
+    elif (_ler_caso(cid).get("plano_aprovado") or {}).get("rotulo") == rotulo:
+        _gravar_caso(cid, plano_aprovado=None, evento=f"plano {rotulo} desaprovado por {por}")
 
 
 def caso(cid: str) -> dict:
@@ -365,6 +396,27 @@ def receber_serie(arquivos: list[Path], ds) -> str:
     with _trava:
         idx = _indice()
         serie = str(ds.SeriesInstanceUID)
+        if serie in idx.get("series", {}):
+            cid = idx["series"][serie]
+            pasta = _pasta_casos() / cid
+            novos = [f for f in arquivos if pasta.is_dir() and not (pasta / Path(f).name).exists()]
+            if not novos:
+                return cid
+            for f in novos:                                # chegaram os cortes que faltavam (cópia interrompida)
+                shutil.copy2(f, pasta / Path(f).name)
+            completar = True
+        else:
+            completar = False
+    if completar:
+        d = _ler_caso(cid)
+        _gravar_caso(cid, cortes=max(int(d.get("cortes") or 0) + len(novos), 0),
+                     evento=f"TC completada: mais {len(novos)} corte(s) recebido(s)")
+        _log(f"TC completada: caso {cid} (+{len(novos)} cortes)")
+        if config()["contorno"]["ativo"] and not d.get("estruturas_aprovadas") and not d.get("planos"):
+            _fila.put(("contornar", cid))
+        return cid
+    with _trava:
+        idx = _indice()
         if serie in idx.get("series", {}):
             return idx["series"][serie]
         cid = _id_caso(ds)
@@ -1173,17 +1225,51 @@ def varrer(pasta: Path, estabilizar_s: float) -> list[tuple]:
         _vistos[chave] = (st.st_mtime, st.st_size)
         mod = getattr(ds, "Modality", "")
         if mod == "CT" and getattr(ds, "SeriesInstanceUID", None):
-            sr = series.setdefault(str(ds.SeriesInstanceUID), {"arquivos": set(), "ultimo": 0.0, "ds": ds})
+            sr = series.setdefault(str(ds.SeriesInstanceUID), {"arquivos": set(), "ultimo": 0.0, "ds": ds, "z": {}})
             sr["arquivos"].add(f)
             sr["ultimo"] = time.time()
+            try:
+                sr.setdefault("z", {})[chave] = float(ds.ImagePositionPatient[2])
+            except Exception:  # noqa: BLE001
+                pass
         elif mod == "RTSTRUCT":
             rts.append((f, ds))
     prontas = []
     for uid, sr in list(series.items()):
-        if time.time() - sr["ultimo"] >= estabilizar_s:
-            prontas.append((sorted(sr["arquivos"]), sr["ds"]))
-            series.pop(uid)
+        parada = time.time() - sr["ultimo"]
+        if parada < estabilizar_s:
+            continue
+        falta = _buracos(list((sr.get("z") or {}).values()))
+        if falta and parada < max(ESPERA_INCOMPLETA_S, estabilizar_s):
+            # cópia interrompida ou ainda em andamento: espera o resto em vez de criar um caso que não abre
+            if not sr.get("avisou"):
+                sr["avisou"] = True
+                _log(f"TC de {getattr(sr['ds'], 'PatientID', '?')} incompleta na pasta de entrada ({falta}); "
+                     "aguardando os cortes que faltam")
+            continue
+        prontas.append((sorted(sr["arquivos"]), sr["ds"]))
+        series.pop(uid)
     return prontas, rts
+
+
+ESPERA_INCOMPLETA_S = 900.0        # série com cortes faltando: espera até 15 min pelo resto antes de receber assim mesmo
+
+
+def _buracos(zs: list[float]) -> str:
+    """Descreve os cortes que faltam numa série ('' se o espaçamento é uniforme)."""
+    if len(zs) < 3:
+        return ""
+    z = sorted(set(round(v, 2) for v in zs))
+    dz = [b - a for a, b in zip(z, z[1:])]
+    passo = sorted(dz)[len(dz) // 2]
+    if passo <= 0:
+        return ""
+    faltam = [(a, b, int(round((b - a) / passo)) - 1) for a, b in zip(z, z[1:]) if (b - a) > 1.5 * passo]
+    if not faltam:
+        return ""
+    n = sum(f[2] for f in faltam)
+    a, b, _ = faltam[0]
+    return f"faltam cerca de {n} corte(s), por exemplo entre z = {a:g} e {b:g} mm"
 
 
 def _devolver_serie(arquivos: list, ds) -> None:
@@ -1210,10 +1296,7 @@ def _laco_varredura(ger: int):
                 if not pasta.is_dir():
                     continue
                 prontas, rts = varrer(pasta, float(cfg.get("estabilizar_s", 60)))
-                ja = _indice().get("series", {})
                 for arqs, ds in prontas:
-                    if str(ds.SeriesInstanceUID) in ja:
-                        continue
                     try:
                         receber_serie(arqs, ds)
                     except Exception as e:  # noqa: BLE001
