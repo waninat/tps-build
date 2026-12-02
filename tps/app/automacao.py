@@ -741,6 +741,8 @@ def _com_tentativas(s, gr: dict, sit: str, tec: str, pc: dict, rot: str, progres
             break
         if tec == "3D" and k >= 1 and not (nota["cobertura_baixa"] or nota["quente"]):
             break                                       # 3D: o que resta são órgãos, e a proteção já foi tentada
+        if tec == "VMAT" and sit == "mama" and not nota["cobertura_baixa"]:
+            break                # mama: a 1ª tentativa já usa o método mais forte; repetir só gasta ~1 h sem mudar nada
         ant = nota
     nota, rot_m, avisos, resumo = melhor
     resumo["escolhida"] = True
@@ -903,8 +905,11 @@ def _fazer_plano(s, gr: dict, sit: str, tec: str, pc: dict, rotulo: str | None =
         if sit == "mama":
             # mama: poupar pulmão/coração com arcos parciais pede fluência muito modulada — com 230 s ela não cabe
             # (alvo frio perto do pulmão); 300 s, faixa do alvo mais forte e auto-flash (o alvo chega à pele)
-            op.update(tempo_entrega_s=300.0, peso_faixa=30.0, flash_mm=12.0)
-        if tentativa and "ponto quente" in corr:
+            # heterogeneidade pretendida de 4% e 10 varreduras de refino: o plano entregue fica ±5% em torno da
+            # mediana com 7,5% (Monaco: ±2,5%)
+            op.update(tempo_entrega_s=300.0, peso_faixa=60.0, flash_mm=12.0, iteracoes=10,
+                      heterogeneidade_pct=min(op["heterogeneidade_pct"], 4.0))
+        if tentativa and "ponto quente" in corr and sit != "mama":    # a mama já sai com 2 passadas do arco parcial
             op["qualidade"] = "alta"
             if tentativa >= 2:
                 op["heterogeneidade_pct"] = min(op["heterogeneidade_pct"], 5.0)

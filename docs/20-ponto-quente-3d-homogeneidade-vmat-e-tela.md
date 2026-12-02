@@ -63,3 +63,34 @@ O caso exato do usuário (quente posterior) não foi reproduzido: faltam as opç
 - Isocentro em (x, z, −y) do DICOM. Motores de dose e equipamento copiados do exemplo (Precise do serviço).
 - **Não validado no Monaco**. A 1ª linha é igual nos dois exemplos (pelve e mama): não é soma de verificação.
   Os pesos são os iniciais.
+
+## Mama (caso de referência: mama direita, 26 Gy / 5 fx, PTV26_EVAL de 1.770 cm³, plano VMAT do Monaco)
+
+### 3D
+- **Field-in-field compensador** (`field_in_field_compensador`, modo `compensador`): subcampos pelo mapa, no BEV, da
+  dose média no alvo ao longo de cada raio; os níveis vão do raio mais quente ao mais frio e os pesos saem por
+  mínimos quadrados. A isodose quente em 3D não serve em tangentes (a entrada e a saída são quentes em todos os raios
+  e a sombra cobre o miolo frio). Medido: V107 no alvo 71% → 3%, D2 116% → 108%.
+- Modelos de mama: normalização por cobertura 95% do volume com 95% da dose (o que o plano do Monaco entrega).
+- **Limite físico**: com 6 MV e essa separação sobra ±5–7% ao longo de cada raio, que subcampo não corrige.
+- **Pulmão**: as tangentes dão V8Gy ≈ 23% (limite 15%). A blindagem do pulmão profundo (`limite_pulmao.blindar`)
+  chegou a 16,5% com o alvo pior — fica desligada; o plano avisa quando o limite não é cumprido. Não resolvido.
+
+### VMAT
+- Objetivos de mama hipofracionada (≤ 16 frações) em % da prescrição (`regimes` em `objetivos_sitio/mama.yaml`):
+  pulmão ipsilateral V30% ≤ 15% e coração V25% ≤ 5%, V5% ≤ 30% (FAST-Forward); contralaterais pela prática do
+  serviço. O limite obrigatório do pulmão entra com alvo de 14% e peso 6.
+- Tempo de entrega de 300 s (com 230 s a fluência modulada não cabe: alvo frio junto ao pulmão), faixa do alvo
+  com peso 60, heterogeneidade pretendida de 4%, auto-flash de 12 mm, 10 varreduras de refino.
+- `ajustar_reducao`: a redução automática também não pode derrubar a cobertura (D98/média); antes só olhava
+  D2/D98 e esfriava o alvo inteiro quando a meta de homogeneidade já não era atingida.
+- Mama: uma tentativa só no automático (as seguintes repetiam o mesmo plano, ~1 h cada).
+- Sítio pelos órgãos contornados (`sitio_das_estruturas`); "MAMA CONTRA" sem lado vale como contralateral.
+
+| | Monaco | 1ª rodada | objetivos + 300 s |
+|---|---|---|---|
+| PTV26_EVAL V95 / D98 | 95,6% / 94,2% | 99,5% / 96,1% | 96,4% / 94,1% |
+| D2 (mediana) | 100,2% (97,5%) | 105,0% (99,8%) | 106,5% (100,0%) |
+| Pulmão D V8Gy / média | 14,3% / 4,1 Gy | 34,5% / 7,9 | 14,5% / 4,15 |
+| Coração média | 0,79 Gy | 2,89 | 1,00 |
+| Mama contralateral média | 0,80 Gy | 1,59 | 1,09 |
