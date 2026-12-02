@@ -959,7 +959,8 @@ class Sessao:
     @staticmethod
     def _e_ct(p: Path) -> bool:
         try:
-            return getattr(pydicom.dcmread(str(p), stop_before_pixels=True, force=True), "Modality", "") == "CT"
+            from tps.imaging.ct import e_corte_axial      # só cortes axiais: sem localizador nem reformatações
+            return e_corte_axial(pydicom.dcmread(str(p), stop_before_pixels=True, force=True))
         except Exception:
             return False
 

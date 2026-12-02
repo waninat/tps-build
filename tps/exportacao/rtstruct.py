@@ -36,7 +36,8 @@ def cortes_do_ct(pasta: Path) -> list[tuple[float, str, str, str]]:
             d = pydicom.dcmread(str(f), stop_before_pixels=True, force=True)
         except Exception:  # noqa: BLE001
             continue
-        if getattr(d, "Modality", "") == "CT" and "ImagePositionPatient" in d:
+        from tps.imaging.ct import e_corte_axial
+        if e_corte_axial(d) and "ImagePositionPatient" in d:
             out.append((float(d.ImagePositionPatient[2]), str(d.SOPInstanceUID), str(d.SeriesInstanceUID),
                         str(getattr(d, "SOPClassUID", CT_SOP))))
     return sorted(out)

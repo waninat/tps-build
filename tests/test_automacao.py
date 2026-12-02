@@ -281,11 +281,21 @@ def test_tc_direto_do_tomografo_localizador_e_imagem_solta(amb):
     zs = sorted(float(pydicom.dcmread(str(a), stop_before_pixels=True, force=True).ImagePositionPatient[2]) for a in arqs)
     solta.ImagePositionPatient = [*[float(v) for v in base.ImagePositionPatient[:2]], zs[-1] + 21.647 * passo]
     solta.save_as(str(pasta / "SOLTA.dcm"))
+    cor = pydicom.dcmread(str(arqs[0]), force=True)              # reformatação coronal NA MESMA série (GE BrightSpeed)
+    cor.SOPInstanceUID = pydicom.uid.generate_uid()
+    cor.ImageType, cor.ImageOrientationPatient = ["DERIVED", "SECONDARY", "REFORMATTED"], [1, 0, 0, 0, 0, -1]
+    cor.ImagePositionPatient = [*[float(v) for v in base.ImagePositionPatient[:2]], zs[-1] + 64.941]
+    cor.save_as(str(pasta / "AAA_coronal.dcm"))                  # é o 1º arquivo da pasta em ordem alfabética
+    from tps.app.sessao import Sessao
+    assert not Sessao._e_ct(pasta / "AAA_coronal.dcm") and not Sessao._e_ct(pasta / "LOC.dcm") and Sessao._e_ct(arqs[0])
     ct = read_ct_series(pasta)
     assert ct.hu.shape[0] == 14 and len(ct.avisos) == 2
     assert any("não são cortes axiais" in a for a in ct.avisos) and any("fora do volume" in a for a in ct.avisos)
     prontas, _ = AU.varrer(pasta.parent, 0)                      # só a série de planejamento vira caso
-    assert len(prontas) == 1 and len(prontas[0][0]) == 15
+    assert len(prontas) == 1 and len(prontas[0][0]) == 16
+    s_ = Sessao()
+    s_.carregar_ct(pasta, sem_rtstruct=True)                     # abre, com BODY automático, e avisa o que ficou de fora
+    assert s_.ct.hu.shape[0] == 14 and any(a.startswith("TC: ") for a in s_.avisos)
 
 
 def test_apagar_tc_e_paciente(amb):

@@ -118,6 +118,22 @@ def read_ct_series(folder: str | Path, pattern: str = "*") -> CTVolume:
     )
 
 
+def e_corte_axial(d) -> bool:
+    """Corte axial de TC (não o localizador nem uma reformatação coronal/sagital que o tomógrafo põe na mesma série)."""
+    if getattr(d, "Modality", "") != "CT" and str(getattr(d, "SOPClassUID", "")) != CT_SOP:
+        return False
+    tipo = [str(t).upper() for t in (getattr(d, "ImageType", None) or [])]
+    if "LOCALIZER" in tipo or "SCOUT" in tipo:
+        return False
+    iop = getattr(d, "ImageOrientationPatient", None)
+    if iop is None:
+        return True
+    try:
+        return bool(np.allclose(np.asarray(iop, float), [1, 0, 0, 0, 1, 0], atol=1e-3))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _so_a_serie_axial(slices: list, avisos: list) -> list:
     """Direto do tomógrafo a pasta traz mais do que a série de planejamento: o localizador (topograma), relatórios de
     dose e, às vezes, outras reconstruções. Ficam só os cortes axiais da maior série; o resto é citado nos avisos."""
