@@ -120,3 +120,6 @@ O caso exato do usuário (quente posterior) não foi reproduzido: faltam as opç
 - **Mamas pela IA** (`posprocessamento.mamas`): a classe única "breast" é separada por um corte só, no vale entre as
   duas mamas (a linha média do corpo corte a corte cortava a ponta de uma mama em corpo assimétrico); cada mama é
   fechada (5 mm), preenchida e levada até a pele (tecido a ≤ 8 mm da máscara e ≤ 8 mm da superfície).
+- **Coração pela IA** (`posprocessamento.coracao`): envelope em 3D (fecha reentrâncias e vãos de até 24 mm), buracos
+  preenchidos, a maior peça em cada corte; não entra no pulmão (HU < −350) nem nos órgãos vizinhos segmentados
+  (esôfago, pulmões, fígado, estômago, traqueia, medula); não cresce em z além do que a IA marcou.

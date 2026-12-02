@@ -1836,6 +1836,14 @@ class Sessao:
                 ks = np.nonzero(v.any(axis=(1, 2)))[0]
                 v = v.copy()
                 v[np.abs(cz - max(cz[ks])) > IA.CABECA_FEMORAL_MM] = False
+            elif pos == "coracao":                    # uma peça só, englobando toda a área cardíaca
+                self.progresso = "IA: fechando o contorno do coração…"
+                passo = (float(abs(cz[1] - cz[0])) if len(cz) > 1 else 3.0, float(abs(cy[1] - cy[0])),
+                         float(abs(cx[1] - cx[0])))
+                vizinhos = [vol_de([c_]) for c_ in ("esophagus", "lung_upper_lobe_left", "lung_lower_lobe_left",
+                                                    "lung_upper_lobe_right", "lung_middle_lobe_right",
+                                                    "lung_lower_lobe_right", "liver", "stomach", "trachea", "spinal_cord")]
+                v = P.coracao(v, self.ct.hu, passo, vizinhos)
             elif pos in ("lado_e", "lado_d") and cls == ["breast"]:
                 if "mamas" not in cache:                  # as duas saem juntas: um corte só, no vale entre elas
                     corpo = self._corpo_ct() if corpo is None else corpo

@@ -95,3 +95,32 @@ def test_mamas_um_corte_no_vale_e_contorno_ate_a_pele():
         assert (m_ & ~alvo).sum() / alvo.sum() < 0.12               # sem se espalhar pelo tronco
     assert (antes_d & alvo_d).sum() < 0.9 * (d & alvo_d).sum()      # o método antigo perdia a casca e a ponta
     assert ndimage.label(antes_d[k])[1] > 1                         # e deixava a mama direita dividida
+
+
+def test_coracao_uma_peca_so_sem_entrar_no_pulmao():
+    """Coração da IA com reentrâncias e um pedaço solto → uma peça só por corte, englobando a área cardíaca, sem
+    entrar no pulmão nem no esôfago. SRS-CON-047."""
+    from scipy import ndimage
+
+    from tps.ia.posprocessamento import coracao
+    x = np.arange(-100, 101, 2.0)
+    z = np.arange(0, 120, 3.0)
+    Z, Y, X = np.meshgrid(z, x, x, indexing="ij")
+    real = ((X / 55) ** 2 + (Y / 45) ** 2 + ((Z - 60) / 45) ** 2) <= 1          # a área cardíaca
+    hu = np.where(real, 40.0, -800.0).astype(np.float32)                         # pulmão em volta
+    eso = ((X - 10) ** 2 + (Y - 52) ** 2 <= 8 ** 2)                              # esôfago encostado atrás
+    hu[eso] = 30.0
+    hu[(np.abs(X) < 20) & (Y > 44) & ~eso] = 40.0                                # mediastino posterior (não é pulmão)
+    ia = real.copy()
+    ia &= ~(np.abs(X + 20) < 4)                                                # sulco: separa um pedaço (átrio)
+    ia &= ~(((X - 30) ** 2 + (Y - 25) ** 2 <= 10 ** 2))                          # reentrância junto a um vaso
+    ia[20] &= X[20] > 0                                                           # um corte com metade faltando
+    k = 20
+    assert ndimage.label(ia[k + 2])[1] >= 2
+    c = coracao(ia, hu, (3.0, 2.0, 2.0), [eso])
+    for kk in np.nonzero(c.any(axis=(1, 2)))[0]:
+        assert ndimage.label(c[kk])[1] == 1                                      # uma peça por corte
+    assert (c & real).sum() / real.sum() > 0.97                                  # engloba a área toda
+    assert not (c & (hu < -350)).any() and not (c & eso).any()                   # nem pulmão nem esôfago
+    assert (c & ~real).sum() / real.sum() < 0.03
+    assert set(np.nonzero(c.any(axis=(1, 2)))[0]) <= set(np.nonzero(ia.any(axis=(1, 2)))[0])   # não cresce em z

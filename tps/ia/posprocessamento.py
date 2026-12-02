@@ -156,6 +156,52 @@ def mamas(m: np.ndarray, corpo: np.ndarray, x: np.ndarray, passo_mm: tuple, pele
     return acabar(m & lado_e[None, None, :], lado_e), acabar(m & ~lado_e[None, None, :], ~lado_e)
 
 
+def coracao(m: np.ndarray, hu: np.ndarray, passo_mm: tuple, excluir: list | None = None, fechar_mm: float = 12.0,
+            hu_ar: float = -350.0) -> np.ndarray:
+    """Coração como uma peça só, englobando toda a área cardíaca (contorno do saco pericárdico). SRS-CON-047.
+
+    A classe "heart" do modelo rápido vem com reentrâncias e pedaços separados (átrio, sulcos junto aos vasos). O
+    envelope fecha em 3D as reentrâncias e os vãos de até 2 × `fechar_mm`, preenche os buracos e fica, em cada corte,
+    com a maior peça. Não entra no pulmão (ar: HU < `hu_ar`) nem nos órgãos de `excluir` (esôfago, pulmões, fígado…).
+    passo_mm = (dz, dy, dx)."""
+    if not m.any():
+        return m
+    dz, dy, dx = (abs(float(v)) for v in passo_mm)
+    kk, jj, ii = np.nonzero(m)
+    mz, mg = int(np.ceil(fechar_mm / max(dz, 1e-3))) + 1, int(np.ceil(fechar_mm / min(dy, dx))) + 2
+    k0, k1 = max(0, kk.min() - mz), min(m.shape[0], kk.max() + mz + 1)
+    j0, j1 = max(0, jj.min() - mg), min(m.shape[1], jj.max() + mg + 1)
+    i0, i1 = max(0, ii.min() - mg), min(m.shape[2], ii.max() + mg + 1)
+    rec = (slice(k0, k1), slice(j0, j1), slice(i0, i1))
+    p = m[rec]
+    fora = hu[rec] < hu_ar
+    for e in excluir or []:
+        if e is not None:
+            fora = fora | e[rec]
+    amostra = (dz, dy, dx)
+    dil = ndimage.distance_transform_edt(~p, sampling=amostra) <= fechar_mm
+    # a contração não pode usar a borda do recorte como fundo, nem o que está acima/abaixo do coração: o envelope
+    # não cresce em z além do que a IA marcou
+    dil = np.pad(dil, ((0, 0), (1, 1), (1, 1)), constant_values=False)
+    dil = np.pad(dil, ((1, 1), (0, 0), (0, 0)), mode="edge")
+    fech = (ndimage.distance_transform_edt(dil, sampling=amostra) > fechar_mm)[1:-1, 1:-1, 1:-1]
+    tem = p.any(axis=(1, 2))
+    q = (p | fech) & ~fora
+    q[~tem] = False
+    for k in range(q.shape[0]):
+        if not q[k].any():
+            continue
+        f = ndimage.binary_fill_holes(q[k]) & ~fora[k]
+        q[k] = _maior(f)
+    lab, n = ndimage.label(q)
+    if n > 1:
+        t = ndimage.sum(q, lab, range(1, n + 1))
+        q = lab == (int(np.argmax(t)) + 1)
+    out = np.zeros_like(m)
+    out[rec] = q
+    return out
+
+
 def envelope_alcas(alcas: np.ndarray, passo_mm: tuple, fechar_mm: float = 12.0) -> np.ndarray:
     """Envelope das alças (delgado + duodeno + cólon): fechamento morfológico por corte (preenche o espaço entre as
     alças, como o contorno RTOG da bolsa intestinal) e buracos preenchidos. Feito corte a corte (pouca memória)."""

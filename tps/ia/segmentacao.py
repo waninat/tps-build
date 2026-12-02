@@ -41,7 +41,7 @@ ORGAOS = {
     "figado": ("Figado", "total", ["liver"], (170, 90, 60), None),
     "estomago": ("Estomago", "total", ["stomach"], (255, 180, 200), None),
     "medula": ("Medula", "total", ["spinal_cord"], (255, 255, 0), None),
-    "coracao": ("Coracao", "total", ["heart"], (255, 60, 60), None),
+    "coracao": ("Coracao", "total", ["heart"], (255, 60, 60), "coracao"),
     "esofago": ("Esofago", "total", ["esophagus"], (230, 160, 255), None),
     "pulmao_e": ("Pulmao_E", "total", ["lung_upper_lobe_left", "lung_lower_lobe_left"], (90, 160, 255), None),
     "pulmao_d": ("Pulmao_D", "total", ["lung_upper_lobe_right", "lung_middle_lobe_right", "lung_lower_lobe_right"],
