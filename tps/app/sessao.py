@@ -1385,9 +1385,14 @@ class Sessao:
     # ---------------------------------------------------------------- estruturas derivadas
     def criar_estrutura(self, nome: str, operacao: str, a: str, b: str | None = None, margens=None,
                         contrair: bool = False, interno_mm: float = 0.0, externo_mm: float = 0.0,
-                        nivel_gy: float | None = None, cor=None, recortar_pele_mm: float | None = None) -> dict:
+                        nivel_gy: float | None = None, cor=None, recortar_pele_mm: float | None = None,
+                        itens: list | None = None, substituir: bool = False) -> dict:
         """Margem (simétrica/assimétrica, expandir ou contrair), união, interseção, subtração, anel ou isodose.
-        recortar_pele_mm: tira o que sair do corpo (BODY), deixando essa distância da pele (0 = rente à pele)."""
+        recortar_pele_mm: tira o que sair do corpo (BODY), deixando essa distância da pele (0 = rente à pele).
+        operacao="composta": várias estruturas de uma vez, na ordem de `itens` =
+        [{"estrutura", "op": "add" | "sub" | "int", "margens": mm ou {direção: mm} (negativo contrai)}] — cada uma
+        ganha a sua margem e é somada, subtraída ou interceptada com o resultado até ali.
+        substituir: refaz uma estrutura derivada que já existe com esse nome."""
         from tps.planejamento import estruturas as E
         g = self.grade
         if g is None:
@@ -1396,9 +1401,15 @@ class Sessao:
         if not nome:
             raise ErroUsuario("Dê um nome à estrutura")
         if nome in self.estruturas:
-            raise ErroUsuario(f"Já existe a estrutura {nome}")
+            if not (substituir and nome in self.derivadas):
+                raise ErroUsuario(f"Já existe a estrutura {nome}" + (" (só estruturas derivadas podem ser refeitas)"
+                                                                      if substituir else ""))
+            self._bloqueio_aprovacao(nome)
         passo = (abs(g.z[1] - g.z[0]), abs(g.y[1] - g.y[0]), abs(g.x[1] - g.x[0]))
-        if operacao != "isodose" and a not in self.estruturas:
+        if operacao == "composta":
+            a = ", ".join(f"{ {'add': '+', 'sub': '−', 'int': '∩'}.get(i.get('op', 'add'), '+')}{i.get('estrutura')}"
+                          for i in itens or [])
+        elif operacao != "isodose" and a not in self.estruturas:
             raise ErroUsuario(f"Estrutura {a} não existe")
         try:
             if operacao == "margem":
@@ -1410,6 +1421,8 @@ class Sessao:
             elif operacao == "anel":
                 m = E.anel(self.estruturas[a].mascara, passo, float(interno_mm), float(externo_mm))
                 m &= self._corpo()
+            elif operacao == "composta":
+                m = self._estrutura_composta(itens or [], passo, nome)
             elif operacao == "isodose":
                 self._exigir(self.dose_atualizada, "Calcule a dose antes de criar estrutura de isodose")
                 total = self.dose_fx * self.plano.prescricao.fracoes
@@ -1432,10 +1445,44 @@ class Sessao:
                                           self._contornos_de_mascara(m) if self.tipo == "ct" else [])
         self.derivadas[nome] = {"operacao": operacao, "a": a, "b": b, "margens": margens, "contrair": contrair,
                                 "interno_mm": interno_mm, "externo_mm": externo_mm, "nivel_gy": nivel_gy,
-                                "recortar_pele_mm": recortar_pele_mm}
+                                "recortar_pele_mm": recortar_pele_mm, "itens": itens if operacao == "composta" else None}
         self._atualizar_avaliacao()
         self._registrar(f"Estrutura {nome} criada ({operacao} de {a}{' e ' + b if b else ''})")
         return {"nome": nome, "volume_cc": round(float(m.sum()) * g.voxel_cc, 1)}
+
+    def _estrutura_composta(self, itens: list, passo, nome_novo: str) -> np.ndarray:
+        """Soma, subtrai e intercepta várias estruturas em sequência, cada uma com a sua margem (mm; negativo contrai)."""
+        from tps.planejamento import estruturas as E
+        if not itens:
+            raise ErroUsuario("Escolha pelo menos uma estrutura")
+        res = None
+        for k, it in enumerate(itens):
+            n, op = str(it.get("estrutura") or ""), str(it.get("op") or "add")
+            if n not in self.estruturas:
+                raise ErroUsuario(f"Estrutura {n} não existe")
+            if op not in ("add", "sub", "int"):
+                raise ErroUsuario(f"Operação desconhecida: {op}")
+            m = self.estruturas[n].mascara
+            mg = it.get("margens")
+            if mg not in (None, "", 0, 0.0):
+                d = {q: float(mg) for q in E.DIRECOES} if not isinstance(mg, dict) else {q: float(mg.get(q) or 0.0) for q in E.DIRECOES}
+                cresce = {q: max(v, 0.0) for q, v in d.items()}
+                encolhe = {q: max(-v, 0.0) for q, v in d.items()}
+                if any(cresce.values()):
+                    m = E.margem(m, passo, cresce)
+                if any(encolhe.values()):
+                    m = E.margem(m, passo, encolhe, True)
+            if res is None:
+                if op != "add":
+                    raise ErroUsuario("A primeira estrutura da lista tem que ser somada (+)")
+                res = m.copy()
+            elif op == "add":
+                res |= m
+            elif op == "sub":
+                res &= ~m
+            else:
+                res &= m
+        return res
 
     # ---------------------------------------------------------------- ferramentas de contorno
     def _contornos_de_mascara(self, mascara: np.ndarray) -> list:

@@ -1088,7 +1088,8 @@ def estrutura(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
         r = s.criar_estrutura(d.get("nome", ""), d.get("operacao", ""), d.get("a", ""), d.get("b"),
                               d.get("margens"), bool(d.get("contrair", False)), float(d.get("interno_mm", 0) or 0),
                               float(d.get("externo_mm", 0) or 0), d.get("nivel_gy"), d.get("cor"),
-                              None if d.get("recortar_pele_mm") in (None, "") else float(d["recortar_pele_mm"]))
+                              None if d.get("recortar_pele_mm") in (None, "") else float(d["recortar_pele_mm"]),
+                              itens=d.get("itens"), substituir=bool(d.get("substituir")))
     auditar(u, "estrutura_criada", s, **{k: v for k, v in d.items() if k != "cor"}, volume_cc=r["volume_cc"])
     return s.resumo()
 

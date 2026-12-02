@@ -441,3 +441,16 @@ button.ligado { background: var(--acento2); border-color: var(--acento2); color:
 .tab-doca button.olho.ligado { opacity: 1; }
 .abas-casos { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .abas-casos button.ligado { border-color: var(--acento); color: var(--acento); }
+
+/* combinar estruturas (como no Monaco) */
+.comb-topo { display: flex; gap: 14px; align-items: end; margin-bottom: 8px; }
+.comb-topo label:first-child { flex: 1; }
+.comb-meio { display: grid; grid-template-columns: 1fr auto 1.25fr; gap: 10px; }
+.comb-col select { width: 100%; height: 300px; }
+.comb-botoes { display: flex; flex-direction: column; gap: 5px; justify-content: center; min-width: 120px; }
+.comb-itens { border: 1px solid var(--borda); border-radius: 4px; height: 130px; overflow: auto; background: var(--painel2); }
+.comb-item { padding: 3px 8px; cursor: pointer; }
+.comb-item.sel { background: #1d3550; }
+.comb-dirs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; margin: 6px 0; }
+.comb-pe { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+#cb-margem:disabled { opacity: .45; }

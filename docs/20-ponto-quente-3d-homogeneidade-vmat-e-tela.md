@@ -123,3 +123,7 @@ O caso exato do usuário (quente posterior) não foi reproduzido: faltam as opç
 - **Coração pela IA** (`posprocessamento.coracao`): envelope em 3D (fecha reentrâncias e vãos de até 24 mm), buracos
   preenchidos, a maior peça em cada corte; não entra no pulmão (HU < −350) nem nos órgãos vizinhos segmentados
   (esôfago, pulmões, fígado, estômago, traqueia, medula); não cresce em z além do que a IA marcou.
+- **Combinar estruturas** (*Estruturas → Nova estrutura → Combinar…*; `operacao: "composta"` em
+  `/api/{sid}/estrutura`): lista de operações na ordem — somar, subtrair, interseção —, cada estrutura com a sua
+  margem (uniforme ou por direção, em mm; negativa contrai), "aplicar a todas", recorte na superfície do paciente
+  (a N mm da pele) e substituição de uma estrutura derivada já existente. A janela fica aberta para a próxima.

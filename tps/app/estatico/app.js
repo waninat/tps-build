@@ -534,6 +534,7 @@ function ligar() {
     atualizar(await api("POST", `/api/${E.sid}/estrutura`, corpo, "Criando estrutura…"));
     $("#ne-nome").value = "";
   });
+  $("#b-combinar-est").onclick = () => tentar(janelaCombinar);
   $("#b-ponto").onclick = () => tentar(async () => {
     if (!E.cruz) throw new Error("Clique num corte para posicionar a cruz");
     atualizar(await api("POST", `/api/${E.sid}/ponto`, { nome: $("#pt-nome").value, xyz: E.cruz }));
@@ -2016,6 +2017,7 @@ async function acao(a) {
     case "copiloto": abrirCopiloto(); break;
     case "aprovar-est": await aprovarEstruturas(); break;
     case "casos": await janelaCasos(); break;
+    case "combinar-est": await janelaCombinar(); break;
     case "pacientes": await janelaPacientes(); break;
     case "fechar-paciente": await fecharPaciente(); break;
     case "tarefas": await janelaTarefas(); break;
@@ -2757,6 +2759,74 @@ async function janelaTarefas() {
   ligar();
   const tm = setInterval(async () => { const t = await atualizarTarefas(); if (t && !$("#modal").classList.contains("oculto") && $("#modal-titulo").textContent === "Tarefas em segundo plano") desenhar(t); }, 3000);
   try { await pr; } finally { clearInterval(tm); }
+}
+async function janelaCombinar() {
+  // Como no Monaco: escolhe as estruturas à esquerda, soma / subtrai / intercepta para a lista da direita (na ordem),
+  // dá a margem de cada uma e cria. A janela fica aberta para criar outras em seguida.
+  if (!E.sid || !E.resumo || !E.resumo.ct) throw new Error("Abra um paciente primeiro");
+  const DIRS = [["superior", "Superior"], ["inferior", "Inferior"], ["esquerda", "Esquerda"], ["direita", "Direita"], ["anterior", "Anterior"], ["posterior", "Posterior"]];
+  const SINAL = { add: ["+", "#4caf50", "soma"], sub: ["−", "#ef5350", "subtrai"], int: ["∩", "#42a5f5", "intercepta"] };
+  let itens = [], sel = -1;
+  const pr = modal("Nova estrutura — combinar", `<div class="comb">
+    <div class="comb-topo"><label>Nome da estrutura nova<input id="cb-nome" list="cb-nomes" placeholder="ex.: _BEXIGA EVAL"><datalist id="cb-nomes"></datalist></label>
+      <label class="check" title="refaz uma estrutura derivada que já existe com esse nome"><input type="checkbox" id="cb-subst"> substituir se já existir</label></div>
+    <div class="comb-meio">
+      <div class="comb-col"><div class="pequeno-txt">Estruturas (Ctrl ou Shift para várias)</div><select id="cb-lista" multiple size="13"></select></div>
+      <div class="comb-botoes"><button id="cb-add" title="soma ao resultado">＋ Somar</button><button id="cb-sub" title="tira do resultado">− Subtrair</button>
+        <button id="cb-int" title="fica só o que está nas duas">∩ Interseção</button><hr><button id="cb-rem">Remover</button><button id="cb-limpar">Limpar</button>
+        <button id="cb-cima" title="a ordem importa: as operações são feitas de cima para baixo">▲</button><button id="cb-baixo">▼</button></div>
+      <div class="comb-col"><div class="pequeno-txt">Operações, na ordem (clique para dar a margem)</div><div id="cb-itens" class="comb-itens"></div>
+        <fieldset id="cb-margem"><legend>Margem da estrutura selecionada (mm; negativa contrai)</legend>
+          <label class="check"><input type="checkbox" id="cb-uni" checked> margem uniforme</label>
+          <div class="comb-dirs">${DIRS.map(([k, n]) => `<label>${n}<input type="number" data-cb="${k}" value="0" step="0.5" min="-50" max="50"></label>`).join("")}</div>
+          <button id="cb-todas" class="pequeno" title="copia esta margem para todas as estruturas da lista">Aplicar a todas</button></fieldset></div>
+    </div>
+    <div class="comb-pe"><label class="check" title="tira o que sair do corpo, deixando essa distância da pele"><input type="checkbox" id="cb-pele"> recortar na superfície do paciente, a</label>
+      <input id="cb-pele-mm" type="number" value="0" min="0" max="20" step="0.5" style="width:70px"> mm da pele
+      <button id="cb-criar" class="primario" style="margin-left:auto">Criar</button></div>
+    <div id="cb-msg" class="pequeno-txt"></div></div>`, { ok: "Fechar", cancelar: false });
+  $("#modal .caixa").classList.add("larga");
+  const nomes = () => (E.resumo.estruturas || []).map(e => e.nome);
+  const lista = () => { $("#cb-lista").innerHTML = nomes().map(n => `<option>${esc(n)}</option>`).join(""); $("#cb-nomes").innerHTML = nomes().map(n => `<option value="${esc(n)}">`).join(""); };
+  const txtM = (m) => { const v = DIRS.map(([k]) => +m[k] || 0); return v.every(x => x === v[0]) ? (v[0] ? ` · margem ${v[0]} mm` : "") : ` · margens ${v.join("/")} mm`; };
+  const desenhar = () => {
+    $("#cb-itens").innerHTML = itens.map((it, k) => `<div class="comb-item ${k === sel ? "sel" : ""}" data-k="${k}"><b style="color:${SINAL[it.op][1]}">${SINAL[it.op][0]}</b> ${esc(it.estrutura)}<span class="pequeno-txt">${txtM(it.margens)}</span></div>`).join("")
+      || `<div class="pequeno-txt" style="padding:8px">Escolha estruturas à esquerda e clique em Somar.</div>`;
+    $$("#cb-itens [data-k]").forEach(d => d.onclick = () => { sel = +d.dataset.k; desenhar(); });
+    const it = itens[sel];
+    $("#cb-margem").disabled = !it;
+    if (it) { const v = DIRS.map(([k]) => +it.margens[k] || 0); $("#cb-uni").checked = v.every(x => x === v[0]);
+      $$("[data-cb]").forEach(i => { i.value = it.margens[i.dataset.cb] || 0; i.disabled = $("#cb-uni").checked && i.dataset.cb !== "superior"; }); }
+  };
+  const por = (op) => { const es = [...$("#cb-lista").selectedOptions].map(o => o.value);
+    if (!es.length) { $("#cb-msg").textContent = "Escolha uma ou mais estruturas na lista da esquerda."; return; }
+    for (const n of es) itens.push({ estrutura: n, op: itens.length ? op : "add", margens: Object.fromEntries(DIRS.map(([k]) => [k, 0])) });
+    if (!itens.length || (op !== "add" && itens.length === es.length)) $("#cb-msg").textContent = "A primeira da lista é sempre somada.";
+    sel = itens.length - 1; desenhar(); };
+  $("#cb-add").onclick = () => por("add"); $("#cb-sub").onclick = () => por("sub"); $("#cb-int").onclick = () => por("int");
+  $("#cb-rem").onclick = () => { if (sel >= 0) { itens.splice(sel, 1); if (itens[0]) itens[0].op = "add"; sel = Math.min(sel, itens.length - 1); desenhar(); } };
+  $("#cb-limpar").onclick = () => { itens = []; sel = -1; desenhar(); };
+  const mover = (d) => { const j = sel + d; if (sel < 0 || j < 0 || j >= itens.length) return; [itens[sel], itens[j]] = [itens[j], itens[sel]]; if (itens[0].op !== "add") { $("#cb-msg").textContent = "A primeira da lista é sempre somada."; itens[0].op = "add"; } sel = j; desenhar(); };
+  $("#cb-cima").onclick = () => mover(-1); $("#cb-baixo").onclick = () => mover(1);
+  const lerM = () => { const it = itens[sel]; if (!it) return;
+    if ($("#cb-uni").checked) { const v = +$('[data-cb="superior"]').value || 0; DIRS.forEach(([k]) => it.margens[k] = v); }
+    else $$("[data-cb]").forEach(i => it.margens[i.dataset.cb] = +i.value || 0);
+    desenhar(); };
+  $$("[data-cb]").forEach(i => i.onchange = lerM); $("#cb-uni").onchange = lerM;
+  $("#cb-todas").onclick = () => { const it = itens[sel]; if (it) { itens.forEach(o => o.margens = { ...it.margens }); desenhar(); } };
+  $("#cb-criar").onclick = () => tentar(async () => {
+    const nome = $("#cb-nome").value.trim();
+    if (!nome) throw new Error("Dê um nome à estrutura nova");
+    if (!itens.length) throw new Error("A lista de operações está vazia");
+    const r = await api("POST", `/api/${E.sid}/estrutura`, { nome, operacao: "composta", itens, substituir: $("#cb-subst").checked,
+      recortar_pele_mm: $("#cb-pele").checked ? (+$("#cb-pele-mm").value || 0) : null }, "Criando estrutura…");
+    atualizar(r); lista();
+    const e = (r.estruturas || []).find(x => x.nome === nome);
+    $("#cb-msg").textContent = `Criada: ${nome}${e && e.volume_cc != null ? ` (${e.volume_cc} cm³)` : ""}. Pode montar a próxima.`;
+    $("#cb-nome").value = "";
+  });
+  lista(); desenhar();
+  try { await pr; } finally { $("#modal .caixa").classList.remove("larga"); }
 }
 async function janelaCasos(aba) {
   // Duas listas de trabalho: "Recebidos" (chegaram pela automação e ninguém abriu ainda) e "Em andamento" (já

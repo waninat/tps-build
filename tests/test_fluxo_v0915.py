@@ -111,3 +111,29 @@ def test_reotimizar_pede_o_plano_otimizado(cli):
     obj = [{"estrutura": "PTV_fantoma", "tipo": "alvo", "dose_gy": 50, "peso": 5}]
     r = c.post(f"/api/{sid}/calcular", json={"metodo": "media_alvo", "vmat": {"objetivos": obj, "reotimizar": True}})
     assert r.status_code == 400 and "Reotimizar" in r.text
+
+
+def test_estrutura_composta_varias_operacoes_de_uma_vez(cli):
+    """Como no Monaco: soma, subtrai e intercepta várias estruturas, cada uma com a sua margem. SRS-CON-060."""
+    c, sid, _ = cli
+    from tps.app.servidor import SESSOES
+    s = SESSOES[sid]
+    ptv = s.estruturas["PTV_fantoma"].mascara
+    corpo = next(n for n, e in s.estruturas.items() if e.tipo.upper() == "EXTERNAL" or n.lower() in ("body", "corpo"))
+    r = _ok(c.post(f"/api/{sid}/estrutura", json={"nome": "anel", "operacao": "composta", "itens": [
+        {"estrutura": "PTV_fantoma", "op": "add", "margens": 12},
+        {"estrutura": "PTV_fantoma", "op": "sub", "margens": {"superior": 4, "inferior": 4, "esquerda": 4, "direita": 4, "anterior": 4, "posterior": 4}},
+        {"estrutura": corpo, "op": "int", "margens": -4}]}))
+    anel = s.estruturas["anel"].mascara
+    assert anel.any() and not (anel & ptv).any()                 # anel de 4 a 12 mm em volta do alvo, dentro do corpo
+    assert any(e["nome"] == "anel" for e in r["estruturas"])
+    menor = _ok(c.post(f"/api/{sid}/estrutura", json={"nome": "ptv_menos5", "operacao": "composta",
+                                                       "itens": [{"estrutura": "PTV_fantoma", "op": "add", "margens": -5}]}))
+    assert 0 < s.estruturas["ptv_menos5"].mascara.sum() < ptv.sum() and menor
+    assert c.post(f"/api/{sid}/estrutura", json={"nome": "anel", "operacao": "composta",
+                                                 "itens": [{"estrutura": "PTV_fantoma", "op": "add"}]}).status_code == 400
+    _ok(c.post(f"/api/{sid}/estrutura", json={"nome": "anel", "operacao": "composta", "substituir": True,
+                                              "itens": [{"estrutura": "PTV_fantoma", "op": "add"}]}))
+    assert (s.estruturas["anel"].mascara == ptv).all()
+    r = c.post(f"/api/{sid}/estrutura", json={"nome": "x", "operacao": "composta", "itens": [{"estrutura": "PTV_fantoma", "op": "sub"}]})
+    assert r.status_code == 400 and "primeira" in r.text
