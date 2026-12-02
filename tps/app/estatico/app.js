@@ -2659,17 +2659,33 @@ async function janelaPacientes() {
   $("#pac-nova").onclick = () => { fechar(); abaEsquerda("caso"); $(".aba[data-aba=ct]").click(); };
   const itens = (p) => {
     const tcs = p.tcs.map(t => `<div class="pac-item"><button data-abrir-caso="${esc(t.caso)}" title="abre a imagem com as estruturas mais recentes, sem plano">Abrir TC de ${esc(dtc(t.data_tc) || "data desconhecida")}</button>
-        <span class="pequeno-txt">${t.cortes ? t.cortes + " cortes · " : ""}${esc(t.estado || "")}${t.estruturas_aprovadas ? " · estruturas aprovadas" : ""}</span></div>`).join("");
+        <span class="pequeno-txt">${t.cortes ? t.cortes + " cortes · " : ""}${esc(t.estado || "")}${t.estruturas_aprovadas ? " · estruturas aprovadas" : ""}</span>
+        <button class="pequeno perigo" data-apagar-tc="${esc(t.caso)}" title="tira esta TC do sistema, com as estruturas e os planos dela (vai para a lixeira; pede a senha)">Apagar TC…</button></div>`).join("");
     const planos = p.tcs.flatMap(t => t.planos.map(x => `<div class="pac-item"><button data-abrir-plano="${esc(t.caso)}" data-plano="${esc(x.rotulo)}" ${x.arquivo ? "" : "disabled"}>${esc(x.rotulo)}</button>
         <span class="pequeno-txt">automático · ${esc(x.tecnica || "")} · ${esc(x.estado || "")} · TC de ${esc(dtc(t.data_tc))}</span></div>`))
       .concat(p.planos_salvos.map(x => `<div class="pac-item"><button data-abrir-salvo="${esc(x.arquivo)}">${esc(x.rotulo)}</button>
         <span class="pequeno-txt">${esc(x.estado || "")} · salvo em ${data(x.atualizado)}</span></div>`)).join("");
     $("#pac-itens").innerHTML = `<div class="linha-inline"><button id="pac-voltar" class="pequeno">← Pacientes</button>
-        <b>${esc(p.nome || "(sem nome)")}</b> <span class="pequeno-txt">ID ${esc(p.id || "—")}</span></div>
+        <b>${esc(p.nome || "(sem nome)")}</b> <span class="pequeno-txt">ID ${esc(p.id || "—")}</span>
+        <button id="pac-apagar" class="pequeno perigo" style="margin-left:auto" title="apaga todas as TCs e todos os planos deste paciente (vai para a lixeira; pede a senha)">Apagar paciente…</button></div>
       <h4>Imagens</h4>${tcs || '<p class="pequeno-txt">sem TC no sistema</p>'}
       <h4>Planos</h4>${planos || '<p class="pequeno-txt">nenhum plano ainda</p>'}`;
     $("#pac-lista").classList.add("oculto"); $("#pac-itens").classList.remove("oculto");
     $("#pac-voltar").onclick = () => { $("#pac-itens").classList.add("oculto"); $("#pac-lista").classList.remove("oculto"); };
+    const apagar = (titulo, texto, url, corpo) => tentar(async () => {
+      fechar();                                             // o pedido de senha usa a mesma janela
+      const v = await modal(titulo, `<p>${texto}</p><p class="pequeno-txt">Vai tudo para a lixeira da pasta de dados (recuperável à mão). Planos aprovados
+        impedem a exclusão: desaprove antes. Se os arquivos continuarem na pasta de entrada, a automação não os traz de volta sozinha.</p>
+        <label>Senha<input name="senha" type="password"></label>`, { ok: "Apagar" });
+      const r = await api("POST", url, { ...corpo, senha: v.senha }, "Apagando…");
+      aviso(`Apagado: ${r.casos.length} TC(s) e ${r.planos.length} plano(s) salvo(s) (na lixeira)`, true);
+      await listarPlanos(); janelaPacientes();
+    });
+    $("#pac-apagar").onclick = () => apagar("Apagar paciente", `Apagar <b>${esc(p.nome || p.id)}</b> (ID ${esc(p.id || "—")}): ${p.tcs.length} TC(s) e todos os planos dele?`,
+      "/api/pacientes/apagar", { id: p.id, nome: p.nome });
+    $$("#pac-itens [data-apagar-tc]").forEach(b => b.onclick = () => { const t = p.tcs.find(x => x.caso === b.dataset.apagarTc);
+      apagar("Apagar TC", `Apagar a TC de ${esc(dtc(t.data_tc) || "data desconhecida")} de <b>${esc(p.nome || p.id)}</b>, com as estruturas e ${t.planos.length} plano(s) automático(s)?`,
+        `/api/casos/${encodeURIComponent(t.caso)}/apagar`, {}); });
     $$("#pac-itens [data-abrir-caso]").forEach(b => b.onclick = () => tentar(async () => {
       const r = await api("POST", `/api/casos/${encodeURIComponent(b.dataset.abrirCaso)}/abrir`, { voxel_mm: voxelPadrao() }, "Abrindo a TC…"); fechar(); await abrirCaso(r); }));
     $$("#pac-itens [data-abrir-plano]").forEach(b => b.onclick = () => tentar(async () => {

@@ -273,6 +273,8 @@ class Sessao:
             self.planos_dicom = []
         if rs is None:
             self.corpo_automatico("BODY")
+        if self.ct.avisos:                               # o que a leitura da TC deixou de fora
+            self.avisos = list(self.avisos or []) + [f"TC: {a}" for a in self.ct.avisos]
         self._registrar(f"CT carregado: {pasta} ({self.ct.hu.shape[0]} cortes), "
                         f"{'RTSTRUCT ' + rs.name if rs else 'sem RTSTRUCT (BODY automático)'}"
                         + (f"; {len(self.planos_dicom)} plano(s) DICOM na pasta" if self.planos_dicom else ""))

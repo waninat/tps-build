@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -23,6 +23,7 @@ class CTVolume:
     frame_of_reference: str
     patient_position: str
     description: str = ""
+    avisos: list = field(default_factory=list)      # o que foi deixado de fora na leitura (localizador, outra série…)
 
     @property
     def shape(self) -> tuple[int, int, int]:
@@ -50,6 +51,8 @@ def read_ct_series(folder: str | Path, pattern: str = "*") -> CTVolume:
     if not slices:
         raise ValueError(f"Nenhum corte de CT em {folder}")
 
+    avisos: list[str] = []
+    slices = _so_a_serie_axial(slices, avisos)
     iop = np.asarray(slices[0].ImageOrientationPatient, float)
     if not np.allclose(iop, [1, 0, 0, 0, 1, 0], atol=1e-4):
         raise NotImplementedError(f"Orientação de imagem não axial/HFS-like: {iop}")
@@ -57,6 +60,30 @@ def read_ct_series(folder: str | Path, pattern: str = "*") -> CTVolume:
     slices.sort(key=lambda d: float(np.dot(normal, np.asarray(d.ImagePositionPatient, float))))
     z = np.array([float(np.dot(normal, d.ImagePositionPatient)) for d in slices])
     dz = np.diff(z)
+    if len(z) > 3 and (np.ptp(dz) > 0.01 or np.any(dz <= 0)):
+        # imagens soltas na mesma série (posição repetida, corte de outra reconstrução, imagem de referência do
+        # tomógrafo): fica o maior trecho contínuo de espaçamento uniforme. Buraco múltiplo do passo NÃO é isso —
+        # são cortes faltando, e a série é recusada logo abaixo.
+        passo = float(np.median(dz[dz > 1e-3])) if np.any(dz > 1e-3) else 0.0
+        multiplo = passo > 0 and np.all(dz > 1e-3) and np.all(np.abs(dz / passo - np.round(dz / passo)) < 0.05)
+        if passo > 0 and not multiplo:
+            ok = np.abs(dz - passo) <= 0.01
+            melhor, ini = (0, 0), None
+            for k, v in enumerate(list(ok) + [False]):
+                if v and ini is None:
+                    ini = k
+                if not v and ini is not None:
+                    if k - ini > melhor[1] - melhor[0]:
+                        melhor = (ini, k)
+                    ini = None
+            a, b = melhor                                  # cortes a..b (b incluído) formam o trecho
+            fora = len(slices) - (b - a + 1)
+            if b > a and fora <= max(3, 0.1 * len(slices)):
+                avisos.append(f"{fora} imagem(ns) da série fora do volume (posição repetida ou isolada) ficaram de fora "
+                              f"da leitura; o volume tem {b - a + 1} cortes de {passo:g} mm")
+                slices = slices[a:b + 1]
+                z = z[a:b + 1]
+                dz = np.diff(z)
     if len(z) > 1 and (np.ptp(dz) > 0.01 or np.any(dz <= 0)):
         passo = float(np.median(dz))
         if passo > 0 and np.all(dz > 0) and np.all(np.abs(dz / passo - np.round(dz / passo)) < 0.05):
@@ -87,4 +114,37 @@ def read_ct_series(folder: str | Path, pattern: str = "*") -> CTVolume:
         frame_of_reference=frs.pop(),
         patient_position=str(getattr(ref, "PatientPosition", "")),
         description=f"{getattr(ref, 'Manufacturer', '')} {getattr(ref, 'ManufacturerModelName', '')}".strip(),
+        avisos=avisos,
     )
+
+
+def _so_a_serie_axial(slices: list, avisos: list) -> list:
+    """Direto do tomógrafo a pasta traz mais do que a série de planejamento: o localizador (topograma), relatórios de
+    dose e, às vezes, outras reconstruções. Ficam só os cortes axiais da maior série; o resto é citado nos avisos."""
+    def localizador(d) -> bool:
+        tipo = [str(t).upper() for t in (getattr(d, "ImageType", None) or [])]
+        return "LOCALIZER" in tipo or "SCOUT" in tipo
+
+    def axial(d) -> bool:
+        try:
+            return bool(np.allclose(np.asarray(d.ImageOrientationPatient, float), [1, 0, 0, 0, 1, 0], atol=1e-3))
+        except Exception:  # noqa: BLE001
+            return False
+    uteis = [d for d in slices if not localizador(d) and hasattr(d, "ImagePositionPatient") and axial(d)]
+    if not uteis:
+        return slices                                      # nada axial: o erro de orientação aparece adiante
+    if len(uteis) < len(slices):
+        avisos.append(f"{len(slices) - len(uteis)} imagem(ns) que não são cortes axiais (localizador, reformatações) "
+                      "ficaram de fora da leitura")
+    series: dict[str, list] = {}
+    for d in uteis:
+        series.setdefault(str(getattr(d, "SeriesInstanceUID", "")), []).append(d)
+    if len(series) > 1:
+        maior = max(series.values(), key=len)
+        outras = sorted((len(v) for v in series.values() if v is not maior), reverse=True)
+        avisos.append(f"A pasta tem {len(series)} séries de TC: foi lida a maior ({len(maior)} cortes"
+                      f"{', ' + str(getattr(maior[0], 'SeriesDescription', '') or '').strip() if getattr(maior[0], 'SeriesDescription', '') else ''}); "
+                      f"as outras ({', '.join(str(n) for n in outras)} cortes) ficaram de fora — se não era essa, "
+                      "deixe só a série de planejamento na pasta")
+        return maior
+    return uteis

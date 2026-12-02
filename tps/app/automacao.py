@@ -355,6 +355,43 @@ def marcar_plano_aprovado(pasta_ct, rotulo: str, por: str, aprovado: bool = True
         _gravar_caso(cid, plano_aprovado=None, evento=f"plano {rotulo} desaprovado por {por}")
 
 
+def apagar_caso(cid: str) -> dict:
+    """Tira a TC (caso) do sistema: a pasta inteira (imagens, estruturas e planos automáticos) vai para
+    <home>/casos_lixeira, recuperável à mão. A série fica anotada como apagada, para a automação não trazer de volta
+    os mesmos arquivos que continuarem na pasta de entrada (carregar a pasta à mão traz de volta)."""
+    pasta = _pasta_casos() / cid
+    if not (pasta / "caso.yaml").exists():
+        raise ValueError(f"Caso {cid} não existe")
+    with _trava:
+        if _tarefa.get("caso") == cid and _tarefa.get("tipo"):
+            raise ValueError(f"Há uma tarefa em andamento neste caso ({_tarefa['tipo']}): cancele em Tarefas e tente de novo")
+        restantes = [t for t in list(_fila.queue) if t[1] != cid]          # o que estava na fila para ele sai
+        with _fila.mutex:
+            _fila.queue.clear()
+            _fila.queue.extend(restantes)
+        d = _ler_caso(cid)
+        lixo = paths.home() / "casos_lixeira"
+        lixo.mkdir(parents=True, exist_ok=True)
+        destino = lixo / f"{cid}_{dt.datetime.now():%Y%m%d-%H%M%S}"
+        shutil.move(str(pasta), str(destino))
+        idx = _indice()
+        apagadas = idx.setdefault("series_apagadas", {})
+        for chave in ("series", "referenciais", "estudos"):
+            for k, v in list((idx.get(chave) or {}).items()):
+                if v == cid:
+                    idx[chave].pop(k)
+                    if chave == "series":
+                        apagadas[k] = dt.datetime.now().isoformat(timespec="seconds")
+        _gravar_indice(idx)
+    _log(f"Caso {cid} apagado (pasta em casos_lixeira)")
+    return {"caso": cid, "paciente_id": d.get("paciente_id", ""), "paciente": d.get("paciente", ""), "lixeira": str(destino)}
+
+
+def casos_do_paciente(pid: str, nome: str = "") -> list[str]:
+    return [c["id"] for c in casos()
+            if (str(c.get("paciente_id") or "") == pid if pid else (not c.get("paciente_id") and str(c.get("paciente") or "") == nome))]
+
+
 def caso(cid: str) -> dict:
     d = _ler_caso(cid)
     if not d:
@@ -391,6 +428,10 @@ def _gravar_indice(d: dict):
     (_pasta_casos() / "indice.yaml").write_text(yaml.safe_dump(d, allow_unicode=True), encoding="utf-8")
 
 
+class SerieApagada(Exception):
+    """A série foi apagada pelo usuário: a automação não a recebe de novo."""
+
+
 def receber_serie(arquivos: list[Path], ds) -> str:
     """Copia uma série de TC para um caso novo e põe o contorno na fila."""
     with _trava:
@@ -419,6 +460,9 @@ def receber_serie(arquivos: list[Path], ds) -> str:
         idx = _indice()
         if serie in idx.get("series", {}):
             return idx["series"][serie]
+        if serie in (idx.get("series_apagadas") or {}):
+            raise SerieApagada(f"TC de {getattr(ds, 'PatientID', '?')} foi apagada do TPS e continua na pasta de entrada: "
+                               "não foi trazida de volta (para isso, carregue a pasta à mão)")
         cid = _id_caso(ds)
         pasta = _pasta_casos() / cid
         nova = not pasta.exists()
@@ -540,6 +584,7 @@ def adotar_pasta(pasta, mover: bool = False) -> str:
             (shutil.move if mover else shutil.copy2)(str(f), str(destino / f.name))
         serie = str(ds.SeriesInstanceUID)
         idx.setdefault("series", {}).setdefault(serie, cid)          # a 1ª TC da série continua sendo a da série
+        (idx.get("series_apagadas") or {}).pop(serie, None)          # carregada à mão: volta a valer
         idx.setdefault("referenciais", {}).setdefault(str(getattr(ds, "FrameOfReferenceUID", "")), cid)
         idx.setdefault("estudos", {}).setdefault(str(getattr(ds, "StudyInstanceUID", "")), cid)
         _gravar_indice(idx)
@@ -1224,6 +1269,9 @@ def varrer(pasta: Path, estabilizar_s: float) -> list[tuple]:
             continue
         _vistos[chave] = (st.st_mtime, st.st_size)
         mod = getattr(ds, "Modality", "")
+        tipo_img = [str(t).upper() for t in (getattr(ds, "ImageType", None) or [])]
+        if mod == "CT" and ("LOCALIZER" in tipo_img or "SCOUT" in tipo_img):
+            continue                                     # topograma: não é a série de planejamento
         if mod == "CT" and getattr(ds, "SeriesInstanceUID", None):
             sr = series.setdefault(str(ds.SeriesInstanceUID), {"arquivos": set(), "ultimo": 0.0, "ds": ds, "z": {}})
             sr["arquivos"].add(f)
@@ -1247,11 +1295,16 @@ def varrer(pasta: Path, estabilizar_s: float) -> list[tuple]:
                 _log(f"TC de {getattr(sr['ds'], 'PatientID', '?')} incompleta na pasta de entrada ({falta}); "
                      "aguardando os cortes que faltam")
             continue
-        prontas.append((sorted(sr["arquivos"]), sr["ds"]))
         series.pop(uid)
+        if len(sr["arquivos"]) < MIN_CORTES and uid not in (_indice().get("series") or {}):   # resto de um caso passa
+            _log(f"Série de TC de {getattr(sr['ds'], 'PatientID', '?')} com só {len(sr['arquivos'])} imagem(ns) "
+                 "ignorada (não é série de planejamento)")
+            continue
+        prontas.append((sorted(sr["arquivos"]), sr["ds"]))
     return prontas, rts
 
 
+MIN_CORTES = 10                    # séries menores (reconstruções de referência, imagens soltas) não viram caso
 ESPERA_INCOMPLETA_S = 900.0        # série com cortes faltando: espera até 15 min pelo resto antes de receber assim mesmo
 
 
@@ -1264,7 +1317,9 @@ def _buracos(zs: list[float]) -> str:
     passo = sorted(dz)[len(dz) // 2]
     if passo <= 0:
         return ""
-    faltam = [(a, b, int(round((b - a) / passo)) - 1) for a, b in zip(z, z[1:]) if (b - a) > 1.5 * passo]
+    # só buraco múltiplo do passo é "corte faltando"; imagem isolada fora do passo a leitura da TC descarta
+    faltam = [(a, b, int(round((b - a) / passo)) - 1) for a, b in zip(z, z[1:])
+              if (b - a) > 1.5 * passo and abs((b - a) / passo - round((b - a) / passo)) < 0.05]
     if not faltam:
         return ""
     n = sum(f[2] for f in faltam)
@@ -1299,6 +1354,8 @@ def _laco_varredura(ger: int):
                 for arqs, ds in prontas:
                     try:
                         receber_serie(arqs, ds)
+                    except SerieApagada as e:
+                        _log(str(e))
                     except Exception as e:  # noqa: BLE001
                         # a série não se perde: volta para a espera e é copiada na próxima varredura
                         _devolver_serie(arqs, ds)

@@ -161,7 +161,7 @@ def test_serie_que_falha_na_copia_nao_se_perde(amb, monkeypatch):
     outra = home / "entrada2" / "exame"                          # outra série (a do fixture já foi recebida)
     outra.mkdir(parents=True)
     uid = pydicom.uid.generate_uid()
-    for f in sorted(entrada.glob("*"))[:6]:
+    for f in sorted(entrada.glob("*"))[:16]:
         d = pydicom.dcmread(str(f), force=True)
         if d.get("Modality") != "CT":
             continue
@@ -198,7 +198,7 @@ def test_varredura_ignora_pasta_que_some(amb, monkeypatch):
     assert AU.varrer(entrada.parent / "nao_existe", 0) == ([], [])
 
 
-def _serie(home, nome, n=8, pular=()):
+def _serie(home, nome, n=14, pular=()):
     """Cópia da série do fantoma com outro paciente/série; `pular` = índices de cortes que ficam de fora."""
     orig = sorted((home / "fantoma").glob("*"))
     cts = [f for f in orig if pydicom.dcmread(str(f), stop_before_pixels=True, force=True).get("Modality") == "CT"]
@@ -222,13 +222,13 @@ def test_serie_com_cortes_faltando_espera_e_depois_completa(amb, monkeypatch):
     from tps.app import automacao as AU
     c, home, _, _ = amb
     assert AU._buracos([0, 3, 6, 9]) == "" and "2 corte" in AU._buracos([0, 3, 12, 15, 18])
-    pasta, fora = _serie(home, "incompleta", n=8, pular=(3, 4))
+    pasta, fora = _serie(home, "incompleta", n=14, pular=(5, 6))
     assert AU.varrer(pasta.parent, 0)[0] == []                   # com buraco: não vira caso ainda
     assert any("incompleta" in x for x in AU.estado()["log"])
     monkeypatch.setattr(AU, "ESPERA_INCOMPLETA_S", 0.0)          # passou o tempo de espera: recebe assim mesmo
     prontas, _ = AU.varrer(pasta.parent, 0)
     cid = AU.receber_serie(*prontas[0])
-    assert AU._ler_caso(cid)["cortes"] == 6
+    assert AU._ler_caso(cid)["cortes"] == 12
     from tps.imaging.ct import read_ct_series
     with pytest.raises(ValueError, match="TC incompleta: faltam 2 corte"):
         read_ct_series(AU._pasta_casos() / cid)
@@ -236,7 +236,7 @@ def test_serie_com_cortes_faltando_espera_e_depois_completa(amb, monkeypatch):
         d.save_as(str(destino))
     prontas, _ = AU.varrer(pasta.parent, 0)
     assert AU.receber_serie(*prontas[0]) == cid
-    assert AU._ler_caso(cid)["cortes"] == 8
+    assert AU._ler_caso(cid)["cortes"] == 14
     read_ct_series(AU._pasta_casos() / cid)                      # agora abre
 
 
@@ -244,7 +244,7 @@ def test_listas_recebidos_andamento_e_concluidos(amb):
     """Recebido → (abrir) em andamento → (plano aprovado) só em Pacientes. SRS-AUT-020."""
     from tps.app import automacao as AU
     c, home, _, _ = amb
-    pasta, _ = _serie(home, "listas", n=8)
+    pasta, _ = _serie(home, "listas")
     prontas, _ = AU.varrer(pasta.parent, 0)
     cid = AU.receber_serie(*prontas[0])
     lista = lambda: next(x["lista"] for x in _ok(c.get("/api/casos")) if x["id"] == cid)   # noqa: E731
@@ -259,3 +259,56 @@ def test_listas_recebidos_andamento_e_concluidos(amb):
     AU.marcar_plano_aprovado(AU._pasta_casos() / cid, "P1", "fisico.teste", aprovado=False)
     assert lista() == "andamento"
     assert AU.lista_do_caso({"estado": "aberto à mão"}) == "andamento"
+
+
+def test_tc_direto_do_tomografo_localizador_e_imagem_solta(amb):
+    """Pasta exportada pelo tomógrafo: localizador, outra série pequena e uma imagem fora do passo não impedem a
+    leitura; a automação não cria caso para o localizador. SRS-IMG-004."""
+    from tps.app import automacao as AU
+    from tps.imaging.ct import read_ct_series
+    c, home, _, _ = amb
+    pasta, _ = _serie(home, "tomografo", n=14)
+    arqs = sorted(pasta.glob("*"))
+    base = pydicom.dcmread(str(arqs[0]), force=True)
+    z0 = float(base.ImagePositionPatient[2])
+    passo = abs(float(pydicom.dcmread(str(arqs[1]), force=True).ImagePositionPatient[2]) - z0)
+    loc = pydicom.dcmread(str(arqs[0]), force=True)              # topograma: outra série, coronal
+    loc.SeriesInstanceUID, loc.SOPInstanceUID = pydicom.uid.generate_uid(), pydicom.uid.generate_uid()
+    loc.ImageType, loc.ImageOrientationPatient = ["ORIGINAL", "PRIMARY", "LOCALIZER"], [1, 0, 0, 0, 0, -1]
+    loc.save_as(str(pasta / "LOC.dcm"))
+    solta = pydicom.dcmread(str(arqs[0]), force=True)            # imagem isolada na mesma série, fora do passo
+    solta.SOPInstanceUID = pydicom.uid.generate_uid()
+    zs = sorted(float(pydicom.dcmread(str(a), stop_before_pixels=True, force=True).ImagePositionPatient[2]) for a in arqs)
+    solta.ImagePositionPatient = [*[float(v) for v in base.ImagePositionPatient[:2]], zs[-1] + 21.647 * passo]
+    solta.save_as(str(pasta / "SOLTA.dcm"))
+    ct = read_ct_series(pasta)
+    assert ct.hu.shape[0] == 14 and len(ct.avisos) == 2
+    assert any("não são cortes axiais" in a for a in ct.avisos) and any("fora do volume" in a for a in ct.avisos)
+    prontas, _ = AU.varrer(pasta.parent, 0)                      # só a série de planejamento vira caso
+    assert len(prontas) == 1 and len(prontas[0][0]) == 15
+
+
+def test_apagar_tc_e_paciente(amb):
+    """Apagar TC e paciente: pede a senha, vai para a lixeira, sai das listas e a automação não traz de volta. SRS-AUT-030."""
+    from tps.app import automacao as AU
+    c, home, _, _ = amb
+    pasta, _ = _serie(home, "apagar")
+    prontas, _ = AU.varrer(pasta.parent, 0)
+    arqs, ds = prontas[0]
+    cid = AU.receber_serie(arqs, ds)
+    while not AU._fila.empty():
+        AU._fila.get_nowait()
+    AU._fila.put(("contornar", cid))
+    assert c.post(f"/api/casos/{cid}/apagar", json={"senha": "errada"}).status_code in (400, 401, 403)
+    r = _ok(c.post(f"/api/casos/{cid}/apagar", json={"senha": SENHA}))
+    assert r["casos"] == [cid] and AU._fila.empty()
+    assert not (AU._pasta_casos() / cid).exists() and list((paths.home() / "casos_lixeira").glob(f"{cid}_*"))
+    assert cid not in [x["id"] for x in _ok(c.get("/api/casos"))]
+    with pytest.raises(AU.SerieApagada):                         # os arquivos continuam na pasta de entrada
+        AU.receber_serie(arqs, ds)
+    cid2 = AU.adotar_pasta(pasta)                                # carregada à mão: volta
+    assert cid2 and (AU._pasta_casos() / cid2 / "caso.yaml").exists()
+    assert "APAGAR" in [p["id"] for p in _ok(c.get("/api/pacientes"))]
+    r = _ok(c.post("/api/pacientes/apagar", json={"id": "APAGAR", "senha": SENHA}))
+    assert r["casos"] == [cid2] and "APAGAR" not in [p["id"] for p in _ok(c.get("/api/pacientes"))]
+    assert c.post("/api/pacientes/apagar", json={"id": "APAGAR", "senha": SENHA}).status_code == 400

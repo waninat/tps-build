@@ -110,3 +110,10 @@ O caso exato do usuário (quente posterior) não foi reproduzido: faltam as opç
 - **Listas** (`lista_do_caso`): *recebidos* até alguém abrir no TPS (`importado`); *em andamento* daí até um plano
   ser aprovado (`plano_aprovado`, gravado por `/aprovar`; `/desaprovar` devolve para em andamento); depois só em
   Pacientes. A janela *Casos* tem as duas abas.
+- **TC direto do tomógrafo** (`read_ct_series`): ficam só os cortes axiais da maior série; localizador, outras
+  séries e imagens soltas fora do passo são deixados de fora e citados nos avisos (`CTVolume.avisos`). Buraco
+  múltiplo do passo continua sendo "TC incompleta". Na automação, localizador e séries com menos de 10 imagens não
+  viram caso.
+- **Apagar TC / paciente** (`/api/casos/{cid}/apagar`, `/api/pacientes/apagar`): senha; a pasta do caso vai para
+  `casos_lixeira` e os planos salvos que dependem dela para a lixeira de planos; plano aprovado ou paciente aberto
+  impedem. A série fica em `series_apagadas`: a automação não a recebe de novo; carregar a pasta à mão traz de volta.

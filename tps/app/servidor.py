@@ -7,6 +7,7 @@ Por padrão só aceita conexões do próprio computador. Toda a física roda aqu
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import tempfile
 import threading
@@ -359,6 +360,67 @@ def pacientes_lista(u: dict = Depends(usuario)):
     """Todos os pacientes do sistema, com as TCs e os planos de cada um."""
     from tps.app import automacao
     return automacao.pacientes(banco().planos())
+
+
+def _apagar_casos(cids: list[str], u: dict, pid: str | None = None) -> dict:
+    """Apaga TCs (casos) e os planos salvos que dependem delas; tudo vai para a lixeira da pasta de dados."""
+    from tps.app import automacao
+    pastas = {cid: str((automacao._pasta_casos() / cid).resolve()) for cid in cids}
+    abertas = [s.nome or s.id for s in SESSOES.values()
+               if getattr(s, "pasta_ct", None) and str(Path(s.pasta_ct).resolve()) in pastas.values()]
+    if abertas:
+        raise ErroUsuario(f"Feche o paciente antes de apagar ({', '.join(sorted(set(abertas)))} está aberto em alguma janela)")
+    dependentes = []
+    for r in banco().planos():
+        arq = Path(str(r.get("arquivo") or ""))
+        do_paciente = pid is not None and str(r.get("paciente_id") or "") == pid
+        na_tc = False
+        try:
+            if arq.exists():
+                pc = json.loads(arq.read_text(encoding="utf-8")).get("pasta_ct")
+                na_tc = bool(pc) and str(Path(pc).resolve()) in pastas.values()
+        except Exception:  # noqa: BLE001
+            na_tc = False
+        if na_tc or do_paciente:
+            dependentes.append(r)
+    aprovados = [r["rotulo"] for r in dependentes if r.get("estado") != "RASCUNHO"]
+    if aprovados:
+        raise ErroUsuario("Há plano aprovado que depende disso (" + ", ".join(aprovados) + "): abra, desaprove (fica na "
+                          "auditoria) e tente de novo")
+    feitos = []
+    for cid in cids:
+        try:
+            feitos.append(automacao.apagar_caso(cid))
+        except ValueError as e:
+            raise ErroUsuario(str(e)) from e
+    for r in dependentes:
+        mover_para_lixeira(Path(r["arquivo"]))
+        banco().apagar_plano(r["chave"])
+    return {"ok": True, "casos": [f["caso"] for f in feitos], "planos": [r["rotulo"] for r in dependentes]}
+
+
+@app.post("/api/casos/{cid}/apagar")
+def caso_apagar(cid: str, d: dict = Body(default={}), u: dict = Depends(usuario)):
+    """Apaga uma TC do sistema (com as estruturas e os planos dela). Pede a senha; vai para a lixeira."""
+    banco().assinar(u, d.get("senha", ""), set(PAPEIS) - {"medico"}, "apagar TCs")
+    r = _apagar_casos([cid], u)
+    auditar(u, "tc_apagada", None, caso=cid, planos=r["planos"])
+    return r
+
+
+@app.post("/api/pacientes/apagar")
+def paciente_apagar(d: dict = Body(default={}), u: dict = Depends(usuario)):
+    """Apaga o paciente: todas as TCs e todos os planos salvos dele. Pede a senha; vai para a lixeira."""
+    from tps.app import automacao
+    banco().assinar(u, d.get("senha", ""), set(PAPEIS) - {"medico"}, "apagar pacientes")
+    pid, nome = str(d.get("id") or ""), str(d.get("nome") or "")
+    if not pid and not nome:
+        raise ErroUsuario("Diga qual paciente")
+    r = _apagar_casos(automacao.casos_do_paciente(pid, nome), u, pid or None)
+    if not r["casos"] and not r["planos"]:
+        raise ErroUsuario("Nada encontrado para esse paciente")
+    auditar(u, "paciente_apagado", None, paciente=pid or nome, casos=r["casos"], planos=r["planos"])
+    return r
 
 
 @app.get("/api/tarefas")
