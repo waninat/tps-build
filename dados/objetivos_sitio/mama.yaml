@@ -20,7 +20,8 @@ regimes:
         - {metrica: V, dose_pct: 5, valor: 30, peso: 3}
         - {metrica: Dmean, valor_pct: 6, peso: 2}
       Lung_{ipsi}:
-        - {metrica: V, dose_pct: 30, valor: 15, peso: 3}
+        # limite obrigatório (15%): alvo da otimização em 14% e peso alto, para o plano entregue ficar abaixo
+        - {metrica: V, dose_pct: 30, valor: 14, peso: 6}
         - {metrica: V, dose_pct: 10, valor: 40, peso: 2}
       Lung_{contra}:
         - {metrica: V, dose_pct: 10, valor: 10, peso: 2}

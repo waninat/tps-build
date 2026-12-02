@@ -237,7 +237,7 @@ def test_assistente_mama_hipofracionada_usa_limites_em_pct_da_dose():
     est = {"PTV26_EVAL": ptv, "PULMAO DIREITO": pd, "PULMAO ESQUERDO": pe, "CORACAO": cor, "MAMA CONTRA": mc, "Body": corpo}
     r = A.analisar(est, g, corpo, 0.125, "mama; 26 Gy em 5 frações; alvos: PTV26_EVAL 26 Gy", "mama")
     objs = {(o["estrutura"], o["tipo"], o["dose_gy"], o["volume_pct"]) for o in r["objetivos"]}
-    assert ("PULMAO DIREITO", "dvh", 7.8, 13.5) in objs                  # 30% de 26 Gy em ≤ 15% (com a folga de 10%)
+    assert ("PULMAO DIREITO", "dvh", 7.8, 12.6) in objs                  # 30% de 26 Gy: alvo de 14% com a folga de 10%
     assert ("CORACAO", "dvh", 6.5, 4.5) in objs and ("CORACAO", "dvh", 1.3, 27.0) in objs
     assert any(o[0] == "MAMA CONTRA" and o[1] == "media" for o in objs)
     assert not any("não há conversão" in a for a in r["avisos"]) and not r["faltando"]
