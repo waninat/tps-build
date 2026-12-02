@@ -372,7 +372,10 @@ def apagar_caso(cid: str) -> dict:
         d = _ler_caso(cid)
         lixo = paths.home() / "casos_lixeira"
         lixo.mkdir(parents=True, exist_ok=True)
-        destino = lixo / f"{cid}_{dt.datetime.now():%Y%m%d-%H%M%S}"
+        destino, k = lixo / f"{cid}_{dt.datetime.now():%Y%m%d-%H%M%S}", 2
+        while destino.exists():                            # mesmo caso apagado duas vezes no mesmo segundo
+            destino = lixo / f"{cid}_{dt.datetime.now():%Y%m%d-%H%M%S}_{k}"
+            k += 1
         shutil.move(str(pasta), str(destino))
         idx = _indice()
         apagadas = idx.setdefault("series_apagadas", {})
@@ -428,6 +431,23 @@ def _gravar_indice(d: dict):
     (_pasta_casos() / "indice.yaml").write_text(yaml.safe_dump(d, allow_unicode=True), encoding="utf-8")
 
 
+def _copiados_depois(arquivos: list, quando_iso: str) -> bool:
+    """Os arquivos foram postos na pasta depois desse momento? (a data de criação muda quando se cola de novo; a de
+    modificação é a original do tomógrafo)"""
+    try:
+        t0 = dt.datetime.fromisoformat(quando_iso).timestamp()
+    except ValueError:
+        return True
+    for f in list(arquivos)[:5]:
+        try:
+            st = Path(f).stat()
+        except OSError:
+            continue
+        if max(st.st_ctime, getattr(st, "st_birthtime", 0.0)) > t0 + 1.0:
+            return True
+    return False
+
+
 class SerieApagada(Exception):
     """A série foi apagada pelo usuário: a automação não a recebe de novo."""
 
@@ -442,6 +462,13 @@ def receber_serie(arquivos: list[Path], ds) -> str:
             pasta = _pasta_casos() / cid
             novos = [f for f in arquivos if pasta.is_dir() and not (pasta / Path(f).name).exists()]
             if not novos:
+                # a mesma TC chegou de novo e o caso tinha parado num erro de contorno (ex.: versão anterior não lia
+                # essa TC): tenta o contorno outra vez em vez de ficar parado
+                d = _ler_caso(cid)
+                if str(d.get("estado") or "").startswith("erro em contornar") and config()["contorno"]["ativo"]:
+                    _gravar_caso(cid, estado="recebido", evento="TC recebida de novo: contorno automático refeito")
+                    _log(f"Caso {cid}: TC recebida de novo, refazendo o contorno que tinha falhado")
+                    _fila.put(("contornar", cid))
                 return cid
             for f in novos:                                # chegaram os cortes que faltavam (cópia interrompida)
                 shutil.copy2(f, pasta / Path(f).name)
@@ -460,9 +487,13 @@ def receber_serie(arquivos: list[Path], ds) -> str:
         idx = _indice()
         if serie in idx.get("series", {}):
             return idx["series"][serie]
-        if serie in (idx.get("series_apagadas") or {}):
+        apagada = (idx.get("series_apagadas") or {}).get(serie)
+        if apagada and _copiados_depois(arquivos, apagada):
+            idx["series_apagadas"].pop(serie, None)      # colada de novo depois de apagada: o usuário quer de volta
+            apagada = None
+        if apagada:
             raise SerieApagada(f"TC de {getattr(ds, 'PatientID', '?')} foi apagada do TPS e continua na pasta de entrada: "
-                               "não foi trazida de volta (para isso, carregue a pasta à mão)")
+                               "não foi trazida de volta (para isso, cole a pasta de novo ou carregue à mão)")
         cid = _id_caso(ds)
         pasta = _pasta_casos() / cid
         nova = not pasta.exists()

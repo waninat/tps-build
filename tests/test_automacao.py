@@ -316,6 +316,17 @@ def test_apagar_tc_e_paciente(amb):
     assert cid not in [x["id"] for x in _ok(c.get("/api/casos"))]
     with pytest.raises(AU.SerieApagada):                         # os arquivos continuam na pasta de entrada
         AU.receber_serie(arqs, ds)
+    idx = AU._indice()                                           # colada de novo depois de apagada: volta sozinha
+    idx["series_apagadas"][str(ds.SeriesInstanceUID)] = "2000-01-01T00:00:00"
+    AU._gravar_indice(idx)
+    cid_b = AU.receber_serie(arqs, ds)
+    assert (AU._pasta_casos() / cid_b / "caso.yaml").exists()
+    while not AU._fila.empty():
+        AU._fila.get_nowait()
+    AU._gravar_caso(cid_b, estado="erro em contornar: Espaçamento entre cortes não uniforme")
+    assert AU.receber_serie(arqs, ds) == cid_b and AU._fila.get_nowait() == ("contornar", cid_b)   # erro: tenta de novo
+    assert AU.receber_serie(arqs, ds) == cid_b and AU._fila.empty()                              # sem repetir à toa
+    _ok(c.post(f"/api/casos/{cid_b}/apagar", json={"senha": SENHA}))
     cid2 = AU.adotar_pasta(pasta)                                # carregada à mão: volta
     assert cid2 and (AU._pasta_casos() / cid2 / "caso.yaml").exists()
     assert "APAGAR" in [p["id"] for p in _ok(c.get("/api/pacientes"))]
