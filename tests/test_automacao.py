@@ -134,6 +134,17 @@ def test_ct_sem_rtstruct_tem_body(amb):
     assert [e["nome"] for e in r["estruturas"]] == ["BODY"] and r["estruturas"][0]["volume_cc"] > 100
 
 
+def test_upload_de_tc_sem_rtstruct_abre_com_body(amb):
+    """TC direto do tomógrafo escolhida pelo seletor de arquivos (upload): sem RTSTRUCT também abre. SRS-IMG-005."""
+    c, home, entrada, _ = amb
+    arqs = []
+    for f in sorted(entrada.iterdir()):
+        if pydicom.dcmread(str(f), stop_before_pixels=True, force=True).Modality == "CT":
+            arqs.append(("arquivos", (f.name, f.read_bytes(), "application/dicom")))
+    r = _ok(c.post("/api/caso/upload", files=arqs))
+    assert [e["nome"] for e in r["estruturas"]] == ["BODY"]
+
+
 def test_body_com_voi_e_suavizado(amb):
     c, home, entrada, _ = amb
     pasta = home / "so_ct2"

@@ -2633,7 +2633,7 @@ async function carregarTC(r, enviada) {
     return abrirCaso(await api("POST", `/api/casos/${encodeURIComponent(cid)}/abrir`, { voxel_mm: voxelPadrao() }, "Abrindo o paciente…"));
   }
   if (escolha === "nova") return abrirCaso(await api("POST", "/api/caso/ct",
-    { pasta: r.pasta, registrar: true, confirmado: true, mover: !!enviada, exigir_rtstruct: !!enviada, voxel_mm: voxelPadrao() }, "Lendo CT e estruturas…"));
+    { pasta: r.pasta, registrar: true, confirmado: true, mover: !!enviada, voxel_mm: voxelPadrao() }, "Lendo CT e estruturas…"));
 }
 async function fecharPaciente() {
   if (!E.sid) return;

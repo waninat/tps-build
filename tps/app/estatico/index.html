@@ -134,13 +134,13 @@
   <div class="painel-esq">
   <section class="aba-e-p" id="sec-caso">
     <div class="abas">
-      <button class="aba ativa" data-aba="ct">CT + RTSTRUCT</button>
+      <button class="aba ativa" data-aba="ct" title="pasta com a TC; o RTSTRUCT é opcional (sem ele, o contorno externo é criado automaticamente)">TC (DICOM)</button>
       <button class="aba" data-aba="fantoma">2D (sem CT)</button>
       <button class="aba" data-aba="abrir">Abrir plano</button>
     </div>
     <div class="painel-aba" id="aba-ct">
       <button id="b-pacientes-aba" class="pequeno" title="todos os pacientes do sistema, com as TCs e os planos de cada um">👥 Pacientes do sistema…</button>
-      <label>Pasta com CT e RTSTRUCT (neste computador)
+      <label title="direto do tomógrafo também serve: sem RTSTRUCT, o BODY é criado automaticamente">Pasta com a TC, com ou sem RTSTRUCT (neste computador)
         <span class="linha-inline"><input id="ct-pasta" placeholder="C:\Exportados\Paciente123"><button class="pequeno so-janela oculto" data-pasta="ct-pasta" title="procurar a pasta">📁</button></span></label>
       <label title="tamanho do voxel da grade de dose: menor = mais detalhe e cálculo mais lento (2 mm leva ~3× o tempo de 3 mm; 4 mm, menos da metade). Vale para as TCs abertas a partir de agora; fica guardado neste computador">Grade de cálculo<select id="ct-voxel"><option value="2">2 mm (lento)</option><option value="2.5">2,5 mm</option><option value="3" selected>3 mm (padrão)</option><option value="4">4 mm (rápido)</option><option value="5">5 mm (rascunho)</option></select></label>
       <button id="b-ct" class="primario">Carregar pasta</button>

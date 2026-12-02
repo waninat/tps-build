@@ -187,7 +187,8 @@ class Sessao:
 
     # ================================================================== carregamento
     def carregar_ct(self, pasta: str | Path, curva: str = "siemens_spirit_oncomed", voxel_mm: float = 3.0,
-                    sem_rtstruct: bool = False):
+                    sem_rtstruct: bool = True):
+        """sem_rtstruct=True (padrão): TC sem estruturas abre com o BODY automático (TC direto do tomógrafo)."""
         pasta = Path(pasta)
         if not pasta.is_dir():
             raise ErroUsuario(f"Pasta não encontrada: {pasta}")
