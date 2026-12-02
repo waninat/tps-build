@@ -7,6 +7,33 @@ dose_fracao_ref: 2.0
 lateral: true
 arcos: 2
 arco_parcial: true
+# hipofracionado (5 a 16 frações): limites em % da dose prescrita. Pulmão ipsilateral e coração: FAST-Forward
+# (30% da dose em ≤ 15% do pulmão; 25% da dose em ≤ 5% e 5% da dose em ≤ 30% do coração). Os demais: prática do
+# serviço (planos de mama do Monaco), para o VMAT não espalhar dose baixa.
+regimes:
+  - nome: mama hipofracionada
+    fonte: "FAST-Forward (pulmão ipsilateral e coração); demais: prática do serviço"
+    fracoes_max: 16
+    orgaos:
+      Heart:
+        - {metrica: V, dose_pct: 25, valor: 5, peso: 3}
+        - {metrica: V, dose_pct: 5, valor: 30, peso: 3}
+        - {metrica: Dmean, valor_pct: 6, peso: 2}
+      Lung_{ipsi}:
+        - {metrica: V, dose_pct: 30, valor: 15, peso: 3}
+        - {metrica: V, dose_pct: 10, valor: 40, peso: 2}
+      Lung_{contra}:
+        - {metrica: V, dose_pct: 10, valor: 10, peso: 2}
+        - {metrica: Dmean, valor_pct: 4, peso: 1}
+      Breast_{contra}:
+        - {metrica: Dmean, valor_pct: 6, peso: 2}
+        - {metrica: V, dose_pct: 10, valor: 15, peso: 1}
+      SpinalCord:
+        - {metrica: Dmax, valor_pct: 20}
+      Esophagus:
+        - {metrica: Dmean, valor_pct: 15}
+      Thyroid:
+        - {metrica: Dmean, valor_pct: 25}
 essenciais: [Heart, "Lung_{ipsi}", "Lung_{contra}", "Breast_{contra}"]
 orgaos:
   Heart:

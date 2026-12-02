@@ -135,6 +135,17 @@ def _tg_para_estrutura(nomes: list[str]) -> dict[str, str]:
     return out
 
 
+def _relativo(c: dict, rx_gy: float) -> dict:
+    """Limite escrito em % da prescrição → limite em Gy. {metrica: V, dose_pct: 30, valor: 15} = V(30% da dose) ≤ 15%;
+    {metrica: Dmean, valor_pct: 6} = média ≤ 6% da dose."""
+    c = dict(c)
+    if "dose_pct" in c:
+        c["metrica"] = f"V{round(float(c.pop('dose_pct')) / 100.0 * rx_gy, 1):g}Gy"
+    if "valor_pct" in c:
+        c["valor"] = round(float(c.pop("valor_pct")) / 100.0 * rx_gy, 2)
+    return c
+
+
 def _converter(nome: str, c: dict, vol_cc: float) -> dict | None:
     m, val = str(c["metrica"]), float(c["valor"])
     base = {"estrutura": nome, "volume_pct": None, "peso": float(c.get("peso", 1.0)),
@@ -218,6 +229,14 @@ def analisar(estruturas: dict, grade, corpo: np.ndarray, voxel_cc: float, texto:
         elif lado != lado_ct:
             avisos.append(f"A descrição diz {'esquerdo' if lado == 'L' else 'direito'}, mas o alvo está mais à "
                           f"{'esquerda' if lado_ct == 'L' else 'direita'} do paciente na TC: confira")
+    if lado:                                            # "MAMA CONTRA", "PULMAO CONTRALATERAL": sem lado no nome
+        contra = "R" if lado == "L" else "L"
+        for n in nomes:
+            k = _sem_acento(n).lower()
+            if "contra" in k:
+                for raiz, t_ in (("mama", "Breast"), ("breast", "Breast"), ("pulm", "Lung"), ("lung", "Lung")):
+                    if raiz in k:
+                        tg.setdefault(f"{t_}_{contra}", n)
     perto = []
     if uniao.any():
         from scipy.ndimage import distance_transform_edt
@@ -265,6 +284,17 @@ def analisar(estruturas: dict, grade, corpo: np.ndarray, voxel_cc: float, texto:
     if dfx is None and prescricao_gy and fracoes:
         dfx = prescricao_gy / fracoes
     ref = S.get("dose_fracao_ref")
+    # regime do protocolo pelo fracionamento (ex.: mama hipofracionada, limites em % da prescrição)
+    orgaos_sitio = S.get("orgaos") or {}
+    n_fx = leitura.get("fracoes") or fracoes
+    rx_ref = (alvos[0][1] if alvos else None) or prescricao_gy
+    for reg in S.get("regimes") or []:
+        if (n_fx and n_fx <= int(reg.get("fracoes_max", 0))) or (dfx and dfx >= float(reg.get("dose_fracao_min", 1e9))):
+            if rx_ref:
+                orgaos_sitio = {k: [_relativo(c, float(rx_ref)) for c in v or []] for k, v in (reg.get("orgaos") or {}).items()}
+                exp.append(f"Limites do regime {reg.get('nome', 'hipofracionado')} ({reg.get('fonte', S.get('fonte', ''))})")
+                ref = None
+            break
     if dfx and ref and abs(dfx - ref) > 0.3:
         avisos.append(f"Fracionamento de {dfx:.2f} Gy/fração, mas os limites do protocolo são para {ref:g} Gy/fração "
                       f"(hipofracionado): revise os valores (não há conversão automática)")
@@ -274,7 +304,7 @@ def analisar(estruturas: dict, grade, corpo: np.ndarray, voxel_cc: float, texto:
     objetivos = [{"estrutura": n, "tipo": "alvo", "dose_gy": round(d, 2), "volume_pct": None, "peso": 5.0,
                   "origem": "alvo"} for n, d in alvos]
     criar, faltando, vistos = [], [], set()
-    for chave, lims in (S.get("orgaos") or {}).items():
+    for chave, lims in orgaos_sitio.items():
         t_ = chave.format(**sub)
         nome = tg.get(t_)
         if nome is None and t_ in BILATERAIS:

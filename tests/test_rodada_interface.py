@@ -103,9 +103,10 @@ def test_objetivos_por_sitio_e_assistente(cli):
     assert {f["tg"] for f in r["faltando"]} >= {"Rectum", "Bladder"}      # o fantoma não tem os órgãos
     assert any("prescrição do plano" in a for a in r["avisos"])          # 78 Gy no texto × 50 Gy no plano
     assert r["explicacao"]
-    # hipofracionado avisa
+    # mama hipofracionada: regime próprio (limites em % da dose), sem o aviso de conversão
     r = _ok(c.post(f"/api/{sid}/imrt/assistente", json={"texto": "mama esquerda 40 Gy em 15 frações"}))
-    assert r["sitio"] == "mama" and any("Gy/fração" in a for a in r["avisos"])
+    assert r["sitio"] == "mama" and any("regime" in e for e in r["explicacao"])
+    assert not any("Gy/fração" in a for a in r["avisos"])
     # Sugerir com protocolo e "refazer" não devolvem os objetivos gravados
     obj = _ok(c.get(f"/api/{sid}/imrt/objetivos", params={"sitio": "prostata"}))
     assert obj[0]["tipo"] == "alvo"
@@ -213,3 +214,34 @@ def test_pagina_nao_usa_css_js_de_versao_antiga(cli):
     v = re.findall(r'/estatico/(?:app\.js|estilo\.css)\?v=([0-9a-f]{12})"', r.text)
     assert len(v) == 2 and v[0] == v[1]
     assert c.get("/estatico/app.js").headers["cache-control"] == "no-cache"
+
+
+def test_assistente_mama_hipofracionada_usa_limites_em_pct_da_dose():
+    """26 Gy/5 fx: limites do regime (pulmão V30% ≤ 15%, coração V25% ≤ 5% e V5% ≤ 30%), sem o aviso de "não há
+    conversão"; a mama contralateral sem lado no nome é reconhecida. SRS-PLN-091."""
+    from types import SimpleNamespace
+
+    from tps.planejamento import assistente as A
+    n = 40
+    ax = np.arange(n) * 5.0 - 100
+    g = SimpleNamespace(x=ax, y=ax, z=ax)
+    corpo = np.zeros((n, n, n), bool)
+    corpo[:, 5:35, 5:35] = True
+    ptv = np.zeros_like(corpo)
+    ptv[15:25, 6:14, 8:16] = True                       # à direita (−x), anterior
+    pd, pe, cor, mc = (np.zeros_like(corpo) for _ in range(4))
+    pd[10:30, 14:30, 7:19] = True
+    pe[10:30, 14:30, 21:33] = True
+    cor[12:20, 16:24, 18:24] = True
+    mc[15:25, 6:14, 24:32] = True
+    est = {"PTV26_EVAL": ptv, "PULMAO DIREITO": pd, "PULMAO ESQUERDO": pe, "CORACAO": cor, "MAMA CONTRA": mc, "Body": corpo}
+    r = A.analisar(est, g, corpo, 0.125, "mama; 26 Gy em 5 frações; alvos: PTV26_EVAL 26 Gy", "mama")
+    objs = {(o["estrutura"], o["tipo"], o["dose_gy"], o["volume_pct"]) for o in r["objetivos"]}
+    assert ("PULMAO DIREITO", "dvh", 7.8, 13.5) in objs                  # 30% de 26 Gy em ≤ 15% (com a folga de 10%)
+    assert ("CORACAO", "dvh", 6.5, 4.5) in objs and ("CORACAO", "dvh", 1.3, 27.0) in objs
+    assert any(o[0] == "MAMA CONTRA" and o[1] == "media" for o in objs)
+    assert not any("não há conversão" in a for a in r["avisos"]) and not r["faltando"]
+    assert any("regime" in e for e in r["explicacao"])
+    # convencional (25 frações): os limites de 2 Gy/fração continuam
+    r = A.analisar(est, g, corpo, 0.125, "mama; 50 Gy em 25 frações; alvos: PTV26_EVAL 50 Gy", "mama")
+    assert ("PULMAO DIREITO", "dvh", 20.0, 13.5) in {(o["estrutura"], o["tipo"], o["dose_gy"], o["volume_pct"]) for o in r["objetivos"]}
