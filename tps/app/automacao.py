@@ -157,7 +157,9 @@ def _log(msg: str):
 
 def estado() -> dict:
     with _trava:
-        return {**{k: v for k, v in _estado.items() if k != "log"}, "fila": _fila.qsize(),
+        # as chaves "_…" são de uso interno (ex.: _series guarda os cabeçalhos DICOM das séries que estão chegando,
+        # que não viram JSON — a tela dava "Erro interno" enquanto uma TC estabilizava na pasta de entrada)
+        return {**{k: v for k, v in _estado.items() if k != "log" and not k.startswith("_")}, "fila": _fila.qsize(),
                 "log": list(_estado["log"][-40:]), "config": config(),
                 "receptor": bool(_receptor is not None)}
 

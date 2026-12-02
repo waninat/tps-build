@@ -67,6 +67,9 @@ def test_fluxo_automatico(amb, monkeypatch):
     e = _ok(c.post("/api/automacao", json={**cfg, "senha": SENHA}))
     assert e["config"]["plano"]["tecnica_por_sitio"]["reto"] == "3D"
     # 1. a série de TC chega na pasta
+    assert AU.varrer(entrada.parent, 3600) == ([], [])          # série ainda chegando (não estabilizou)
+    _ok(c.get("/api/automacao"))                                # o estado continua virando JSON com a série pendente
+    assert not any(k.startswith("_") for k in AU.estado())
     prontas, rts = AU.varrer(entrada.parent, 0)
     assert len(prontas) == 1 and not rts
     cid = AU.receber_serie(*prontas[0])
