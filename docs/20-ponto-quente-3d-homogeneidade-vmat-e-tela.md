@@ -81,7 +81,10 @@ O caso exato do usuário (quente posterior) não foi reproduzido: faltam as opç
   pulmão ipsilateral V30% ≤ 15% e coração V25% ≤ 5%, V5% ≤ 30% (FAST-Forward); contralaterais pela prática do
   serviço. O limite obrigatório do pulmão entra com alvo de 14% e peso 6.
 - Tempo de entrega de 300 s (com 230 s a fluência modulada não cabe: alvo frio junto ao pulmão), faixa do alvo
-  com peso 60, heterogeneidade pretendida de 4%, auto-flash de 12 mm, 10 varreduras de refino.
+  com peso 30, heterogeneidade pretendida de 7,5%, auto-flash de 12 mm.
+- Testado e não adotado: heterogeneidade de 4%, faixa 60, 10 varreduras. D2 106,5 → 105,4% e V107 1,4 → 0,7%, mas
+  pulmão ipsilateral V8Gy 14,5 → 16,1% (acima do limite) e Dmax 111,6 → 114,2% (fora do PTV26). O lado quente
+  (±5% em torno da mediana; Monaco ±2,5%) continua em aberto.
 - `ajustar_reducao`: a redução automática também não pode derrubar a cobertura (D98/média); antes só olhava
   D2/D98 e esfriava o alvo inteiro quando a meta de homogeneidade já não era atingida.
 - Mama: uma tentativa só no automático (as seguintes repetiam o mesmo plano, ~1 h cada).
