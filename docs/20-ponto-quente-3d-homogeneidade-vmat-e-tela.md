@@ -179,3 +179,8 @@ Mama, segunda passada: além do que a rede marcou só entra (a) tudo até a pele
 gordura colada na mama da rede (5 mm) ou nas reentrâncias dela — peitoral e gordura axilar ficam fora; os cortes
 planos (linha axilar, linha média) são reaplicados depois do alisamento; maioria de 5 cortes em z tira os degraus
 no sagital. Dice 0,945; volume 1495 cc contra 1490 cc do contorno manual.
+Mama, terceira passada (conferida corte a corte contra o contorno manual): em todos os cortes da mama a região é a
+faixa inteira pele–parede (não acompanha o afilamento da glândula nas pontas); limite medial a 32 mm da linha
+média; limite posterior = borda posterior da mama da rede naquele corte − 4 mm (suavizado em z); gordura entra se
+colada na rede (6 mm), nas reentrâncias dela ou a até 20 mm da pele; músculo ligado à parede sai mesmo quando a
+rede o marcou. Dice 0,956; 1537 cc contra 1490 cc.

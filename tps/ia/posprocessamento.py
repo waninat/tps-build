@@ -213,20 +213,21 @@ def coracao(m: np.ndarray, hu: np.ndarray, passo_mm: tuple, excluir: list | None
 
 
 def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dentro: np.ndarray, x: np.ndarray,
-                    y: np.ndarray, passo_mm: tuple, lado: str, z_cresce: bool = True, x_meio: float | None = None, medial_mm: float = 25.0,
-                    posterior_mm: float = 15.0, costela_mm: float = 18.0, hu_osso: float = 150.0,
+                    y: np.ndarray, passo_mm: tuple, lado: str, z_cresce: bool = True, x_meio: float | None = None, medial_mm: float = 32.0,
+                    posterior_mm: float = 4.0, costela_mm: float = 18.0, hu_osso: float = 150.0,
                     musculo_mm: float = 4.0, alcance_mm: float = 12.0, topo_frac: float = 0.5,
-                    pele_mm: float = 8.0, hu_musculo: float = -10.0, fundo_mm: float = 5.0) -> np.ndarray:
+                    pele_mm: float = 8.0, hu_musculo: float = -10.0, peitoral_mm: float = 20.0, fundo_mm: float = 6.0,
+                    faixa_mm: float = 20.0) -> np.ndarray:
     """Mama como se desenha no planejamento: todo o tecido entre a pele e a parede torácica. SRS-CON-046.
 
     A rede marca a glândula; quem contorna leva da pele até a face externa das costelas, da borda do esterno até a
     linha axilar média. Em cada corte da mama da rede:
       caixa torácica = casco convexo de `dentro` (pulmões, coração, fígado…) mais o osso encostado nele (costelas,
       esterno — até `costela_mm`), seguida corte a corte, mais `musculo_mm` (intercostais);
-      mama = corpo fora da caixa, do lado pedido, a mais de `medial_mm` da linha média e à frente do plano coronal
-      que passa `posterior_mm` atrás do meio da caixa (linha axilar média).
-    A extensão vem da rede: só entra tecido a até `alcance_mm` (3D) da mama marcada por ela, e a ponta superior é
-    cortada onde a área da rede cai abaixo de `topo_frac` da maior (a cauda fina que sobe para a axila/clavícula).
+      mama = corpo fora da caixa, do lado pedido, a mais de `medial_mm` da linha média (borda do esterno) e à frente
+      do plano coronal que passa `posterior_mm` à frente da borda posterior da mama da rede naquele corte.
+    Da rede vêm só os cortes onde há mama (do primeiro ao último; a ponta superior é cortada onde a área da rede
+    cai abaixo de `topo_frac` da maior — a cauda fina que sobe para a axila/clavícula) e a peça certa em cada corte.
     Fica a peça ligada à mama da rede; alisada entre cortes."""
     out = np.zeros_like(mama_ia)
     if not mama_ia.any() or not dentro.any():
@@ -265,31 +266,40 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
     def caixa(k: int) -> np.ndarray:
         return ndimage.binary_dilation(cx_[k], structure=dm) if dm is not None else cx_[k]
 
-    meios = []
     cxs = {int(k): caixa(int(k)) for k in ks}
-    for k in ks:
-        jj = np.nonzero(cxs[int(k)].any(axis=1))[0]
-        meios.append(0.5 * (y[jj.min()] + y[jj.max()]))
-    y_post = float(np.median(meios)) + posterior_mm        # +y = posterior
-    frente = (y < y_post)[:, None]
+    # limite posterior (linha axilar): acompanha a borda posterior da mama da rede, corte a corte, `posterior_mm` à
+    # frente dela; nos cortes das pontas (pouca mama) vale o do corte cheio mais próximo; suavizado em z
+    cheio = [int(k) for k in ks if areas[k] >= 0.3 * areas[k_max]]
+    ypk = {k: float(y[np.nonzero(mama_ia[k])[0]].max() ) for k in cheio}
+    bruto = np.array([ypk[min(cheio, key=lambda q: abs(q - int(k)))] for k in ks])
+    nj = min(len(bruto), 5)
+    liso = np.convolve(np.pad(bruto, nj // 2, mode="edge"), np.ones(nj) / nj, mode="valid")[:len(bruto)]
+    frentes = {int(k): (y < liso[n] - posterior_mm)[:, None] for n, k in enumerate(ks)}
     k0, k1 = int(ks.min()), int(ks.max())
-    jj, ii = np.nonzero(mama_ia.any(axis=0))
-    mg = int(np.ceil(alcance_mm / min(dy, dx))) + 1
-    j0, j1, i0, i1 = max(0, jj.min() - mg), jj.max() + mg + 1, max(0, ii.min() - mg), ii.max() + mg + 1
-    perto = np.zeros_like(mama_ia)
-    perto[k0:k1 + 1, j0:j1, i0:i1] = ndimage.distance_transform_edt(~mama_ia[k0:k1 + 1, j0:j1, i0:i1],
-                                                                    sampling=(dz, dy, dx)) <= alcance_mm
     for k in ks:
-        dist = np.full(perto[k].shape, np.inf)             # distância, no corte, à mama da rede
-        dist[j0:j1, i0:i1] = ndimage.distance_transform_edt(~mama_ia[k, j0:j1, i0:i1], sampling=(dy, dx))
-        limite = corpo[k] & ~cxs[int(k)] & frente & lado_ok[None, :]
-        # além do que a rede marcou, só entra: tudo até a pele (a `pele_mm` da superfície, perto da mama da rede) e,
-        # em direção à parede, só gordura — colada na mama da rede (`fundo_mm`) ou nas reentrâncias dela (casco
-        # convexo). O músculo e a gordura axilar que a rede deixou de fora continuam fora.
-        raso = ndimage.distance_transform_edt(corpo[k], sampling=(dy, dx)) <= pele_mm
+        cx_k = cxs[int(k)]
+        frente = frentes[int(k)]
+        limite = corpo[k] & ~cx_k & frente & lado_ok[None, :]
+        # dentro dos limites entra tudo até a pele (`pele_mm` da superfície), a gordura e o que a rede marcou; o
+        # músculo ligado à parede (peitoral, serrátil — até `peitoral_mm` dela) fica fora, mesmo se a rede o marcou
+        prof = ndimage.distance_transform_edt(corpo[k], sampling=(dy, dx))
+        raso = prof <= pele_mm
         gord = hu[k] < hu_musculo
-        out[k] = limite & (mama_ia[k] | (raso & perto[k] & (dist <= 2 * alcance_mm))
-                           | (gord & ((dist <= fundo_mm) | _casco(mama_ia[k]))))
+        dist = ndimage.distance_transform_edt(~mama_ia[k], sampling=(dy, dx))
+        # gordura: a que está colada na mama da rede, nas reentrâncias dela ou a pouca profundidade (a faixa entre a
+        # pele e a parede fora da glândula); a gordura funda longe da rede (axila) não entra
+        o = limite & (mama_ia[k] | raso | (gord & ((dist <= fundo_mm) | (prof <= faixa_mm) | _casco(mama_ia[k]))))
+        junto = ndimage.binary_dilation(cx_k, structure=_disco(peitoral_mm, dy, dx))
+        mus = ndimage.binary_opening(limite & ~gord & ~raso & junto, structure=_disco(1.5, dy, dx))
+        lab, n = ndimage.label(mus)
+        if n:
+            toca = np.unique(lab[ndimage.binary_dilation(cx_k, structure=_disco(6.0, dy, dx)) & mus])
+            o &= ~np.isin(lab, toca[toca > 0])
+        lab, n = ndimage.label(ndimage.binary_opening(o, structure=_disco(2.0, dy, dx)))
+        if n > 1:                                          # a peça da mama: a que mais cobre a mama da rede
+            cont = ndimage.sum(mama_ia[k], lab, range(1, n + 1))
+            o = lab == (int(np.argmax(cont)) + 1)
+        out[k] = o
     lab, n = ndimage.label(out[k0:k1 + 1])
     if n > 1:                                              # só o que está ligado à mama da rede
         ids = np.unique(lab[mama_ia[k0:k1 + 1]])
@@ -304,7 +314,8 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
             f = ndimage.binary_closing(np.pad(out[k], r5), structure=d5)[r5:-r5, r5:-r5] & corpo[k]
             if k in cxs:
                 f &= ~cxs[k]
-            f &= frente & lado_ok[None, :]
+            if k in frentes:
+                f &= frentes[k] & lado_ok[None, :]
             a = ndimage.binary_opening(f, structure=d5)
             out[k] = _maior(ndimage.binary_fill_holes(a if a.any() else f))
 
@@ -314,7 +325,6 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
         ext = np.pad(rec, ((2, 2), (0, 0), (0, 0)), mode="edge")
         soma = ext[:-4] + ext[1:-3] + ext[2:-2] + ext[3:-1] + ext[4:]
         out[k0:k1 + 1] = soma >= 3
-        out[k0:k1 + 1] &= (frente & lado_ok[None, :])[None]
         alisar()
     return out
 
