@@ -216,7 +216,7 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
                     y: np.ndarray, passo_mm: tuple, lado: str, z_cresce: bool = True, x_meio: float | None = None, medial_mm: float = 32.0,
                     posterior_mm: float = 4.0, costela_mm: float = 18.0, hu_osso: float = 150.0,
                     musculo_mm: float = 4.0, alcance_mm: float = 12.0, topo_frac: float = 0.5,
-                    pele_mm: float = 8.0, hu_musculo: float = -10.0, peitoral_mm: float = 20.0, fundo_mm: float = 6.0,
+                    pele_mm: float = 8.0, hu_musculo: float = -10.0, peitoral_mm: float = 40.0, fundo_mm: float = 6.0,
                     faixa_mm: float = 20.0) -> np.ndarray:
     """Mama como se desenha no planejamento: todo o tecido entre a pele e a parede torácica. SRS-CON-046.
 
@@ -272,7 +272,7 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
     cheio = [int(k) for k in ks if areas[k] >= 0.3 * areas[k_max]]
     ypk = {k: float(y[np.nonzero(mama_ia[k])[0]].max() ) for k in cheio}
     bruto = np.array([ypk[min(cheio, key=lambda q: abs(q - int(k)))] for k in ks])
-    nj = min(len(bruto), 5)
+    nj = min(len(bruto), 9)
     liso = np.convolve(np.pad(bruto, nj // 2, mode="edge"), np.ones(nj) / nj, mode="valid")[:len(bruto)]
     frentes = {int(k): (y < liso[n] - posterior_mm)[:, None] for n, k in enumerate(ks)}
     k0, k1 = int(ks.min()), int(ks.max())
@@ -289,12 +289,21 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
         # gordura: a que está colada na mama da rede, nas reentrâncias dela ou a pouca profundidade (a faixa entre a
         # pele e a parede fora da glândula); a gordura funda longe da rede (axila) não entra
         o = limite & (mama_ia[k] | raso | (gord & ((dist <= fundo_mm) | (prof <= faixa_mm) | _casco(mama_ia[k]))))
-        junto = ndimage.binary_dilation(cx_k, structure=_disco(peitoral_mm, dy, dx))
-        mus = ndimage.binary_opening(limite & ~gord & ~raso & junto, structure=_disco(1.5, dy, dx))
+        # músculo = tecido não gorduroso em peça que encosta na parede (o peitoral nasce no esterno e nas
+        # costelas); sai ele e tudo o que fica entre ele e a parede (a "sombra" dele vista da parede)
+        dcx, (fj, fi) = ndimage.distance_transform_edt(~cx_k, sampling=(dy, dx), return_indices=True)
+        mus = ndimage.binary_opening(limite & ~gord & ~raso, structure=_disco(1.0, dy, dx))
         lab, n = ndimage.label(mus)
         if n:
-            toca = np.unique(lab[ndimage.binary_dilation(cx_k, structure=_disco(6.0, dy, dx)) & mus])
-            o &= ~np.isin(lab, toca[toca > 0])
+            toca = np.unique(lab[(dcx <= 8.0) & mus])
+            mus = np.isin(lab, toca[toca > 0]) & (dcx <= peitoral_mm)
+            if mus.any():
+                pe = fj * cx_k.shape[1] + fi                 # ponto da parede mais próximo de cada voxel
+                alt = np.zeros(cx_k.size)
+                np.maximum.at(alt, pe[mus], dcx[mus])        # até onde vai o músculo acima de cada ponto da parede
+                # vale também ~12 mm para os lados ao longo da parede: sem frestas nem degrau onde o músculo acaba
+                alt = ndimage.maximum_filter(alt.reshape(cx_k.shape), size=max(5, int(round(25.0 / min(dy, dx)))))
+                o &= ~(dcx <= alt[fj, fi])
         lab, n = ndimage.label(ndimage.binary_opening(o, structure=_disco(2.0, dy, dx)))
         if n > 1:                                          # a peça da mama: a que mais cobre a mama da rede
             cont = ndimage.sum(mama_ia[k], lab, range(1, n + 1))
@@ -326,6 +335,12 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
         soma = ext[:-4] + ext[1:-3] + ext[2:-2] + ext[3:-1] + ext[4:]
         out[k0:k1 + 1] = soma >= 3
         alisar()
+        ez = np.ones((5, 1, 1), bool)                      # entalhes e saliências de 1–2 cortes na direção z
+        rec = np.pad(out[k0:k1 + 1], ((2, 2), (0, 0), (0, 0)), mode="edge")
+        rec = ndimage.binary_opening(ndimage.binary_closing(rec, structure=ez), structure=ez)[2:-2]
+        for q, k in enumerate(range(k0, k1 + 1)):
+            if out[k].any():
+                out[k] = _maior(rec[q] & corpo[k] & ~cxs[k]) if k in cxs else out[k]
     return out
 
 
