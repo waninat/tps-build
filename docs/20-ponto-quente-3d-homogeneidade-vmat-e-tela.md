@@ -151,3 +151,26 @@ O caso exato do usuário (quente posterior) não foi reproduzido: faltam as opç
   assistente (desligado de fábrica): é a única função que envia recortes da TC — sem nome, ID ou cabeçalho. Sem
   autorização, sem chave ou com falha da API, vale a revisão por regras, com aviso. Tudo o que foi enviado
   (imagens incluídas) fica em `<dados>/ia/claude/revisao-…/`.
+
+## Coração, mama e grandes vasos como se desenha no planejamento (calibrado num caso contornado à mão)
+
+A rede entrega as câmaras cardíacas e a glândula mamária; quem contorna desenha outra coisa. Comparando com um caso
+de mama contornado no Monaco (Dice contra o contorno manual; a rede crua entre parênteses):
+
+- **Coração** — `posprocessamento.saco_pericardico`: casco convexo, corte a corte, de coração ∪ aorta ascendente ∪
+  cava superior ∪ apêndice atrial, mais 5 mm de tecido em volta (gordura/folheto pericárdico); nada entra em ar,
+  osso, pulmões, esôfago, fígado nem na aorta descendente; alisado em z. Dice 0,91 (0,75).
+- **Mama** — `posprocessamento.mama_ate_parede`: tecido entre a pele e a caixa torácica (casco de pulmões, coração e
+  fígado mais as costelas, seguido corte a corte, + 4 mm), a mais de 25 mm da linha média, à frente da linha axilar
+  média, a até 12 mm da mama da rede; músculo encostado na parede sai; a cauda superior fina (área < 50% da maior)
+  é cortada. Dice 0,94 (0,90, com vãos na pele e na parede).
+- **Grandes vasos** — `posprocessamento.grandes_vasos`: casco de aorta ascendente/arco ∪ cava ∪ braquiocefálicos,
+  + 3 mm, do topo do coração ao fim dos braquiocefálicos; sem traqueia, esôfago e aorta descendente.
+
+Coração e mama: a estrutura com o nome do órgão continua sendo a da rede; a versão "como se desenha" sai sempre em
+`_IA` (acabamento que define o órgão — a revisão por IA recebe já essa versão para conferir).
+
+Classes de apoio (`segmentacao.APOIO`) entram no pedido sem virar estrutura. O "total" roda em grupos de
+`MAX_CLASSES = 8` (a memória cresce com o número de classes) e a saída do segmentador vai para arquivo: se o
+processo principal for encerrado pelo sistema (falta de memória), o TPS avisa na hora em vez de esperar o tempo
+máximo com os processos filhos pendurados.

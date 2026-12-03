@@ -172,30 +172,86 @@ def test_medula_regular_em_todos_os_cortes():
 
 
 def test_grandes_vasos_uma_peca_so_acima_do_coracao():
-    """Aorta ascendente, cava e artéria vizinhas → uma peça só, só acima do coração; a aorta descendente (longe)
-    fica de fora; sem ar, osso nem traqueia. SRS-CON-050."""
+    """Aorta ascendente e cava → uma peça só (casco), só acima do coração; a aorta descendente (atrás, junto do
+    esôfago) fica de fora; sem traqueia. SRS-CON-050."""
     from scipy import ndimage
 
     from tps.ia.posprocessamento import grandes_vasos
     x = np.arange(-80, 81, 2.0)
     z = np.arange(0, 90, 3.0)
     Z, Y, X = np.meshgrid(z, x, x, indexing="ij")
-    cor = (Z < 45) & (X ** 2 + Y ** 2 <= 40 ** 2)
-    asc = (X ** 2 + (Y + 20) ** 2 <= 15 ** 2)
-    cava = ((X + 26) ** 2 + (Y + 10) ** 2 <= 8 ** 2)
-    desc = ((X - 30) ** 2 + (Y - 50) ** 2 <= 11 ** 2)
-    traq = ((X + 5) ** 2 + (Y - 12) ** 2 <= 9 ** 2)
-    vasos = (asc | cava | desc) & (Z < 81)
+    cor = (Z < 45) & (X ** 2 + (Y + 10) ** 2 <= 40 ** 2)
+    asc = (X ** 2 + (Y + 30) ** 2 <= 15 ** 2) & (Z < 81)
+    cava = ((X + 26) ** 2 + (Y + 20) ** 2 <= 8 ** 2) & (Z < 81)
+    desc = ((X - 25) ** 2 + (Y - 45) ** 2 <= 11 ** 2) & (Z < 81)
+    eso = (X ** 2 + (Y - 35) ** 2 <= 6 ** 2)
+    traq = ((X + 5) ** 2 + (Y - 5) ** 2 <= 8 ** 2)
     hu = np.full(X.shape, 40.0, np.float32)
     hu[traq] = -900.0
-    g = grandes_vasos(vasos, cor, hu, z, (3.0, 2.0, 2.0), [traq], z_topo=75.0)
+    g = grandes_vasos({"aorta": asc | desc, "superior_vena_cava": cava, "esophagus": eso}, cor, hu, x, z,
+                      (3.0, 2.0, 2.0), [traq, eso])
     ks = np.nonzero(g.any(axis=(1, 2)))[0]
-    assert z[ks].min() >= 45 and z[ks].max() <= 75
+    assert z[ks].min() >= 45 and z[ks].max() <= 78
     for k in ks:
         assert ndimage.label(g[k])[1] == 1
         assert (g[k] & asc[k]).sum() == asc[k].sum() and (g[k] & cava[k]).sum() == cava[k].sum()
     assert not (g & desc).any() and not (g & traq).any()
-    assert g[20, 31, 29]                                              # o vão entre a aorta e a cava entrou
+    assert g[20, 28, 30]                                              # o vão entre a aorta e a cava entrou
+
+
+def test_coracao_saco_pericardico():
+    """Câmaras + raiz da aorta + gordura em volta → uma peça convexa; sem pulmão, sem aorta descendente, sem crescer
+    em z. SRS-CON-047."""
+    from scipy import ndimage
+
+    from tps.ia.posprocessamento import saco_pericardico
+    x = np.arange(-100, 101, 2.0)
+    z = np.arange(0, 60, 3.0)
+    Z, Y, X = np.meshgrid(z, x, x, indexing="ij")
+    camaras = (((X - 10) ** 2 + (Y + 10) ** 2 <= 28 ** 2) | ((X + 25) ** 2 + (Y - 5) ** 2 <= 18 ** 2)) & (Z >= 12) & (Z <= 45)
+    asc = (X + 15) ** 2 + (Y + 35) ** 2 <= 12 ** 2
+    desc = (X - 30) ** 2 + (Y - 55) ** 2 <= 10 ** 2
+    eso = X ** 2 + (Y - 45) ** 2 <= 6 ** 2
+    pulmao = (np.abs(X) > 55) & (np.abs(Y) < 70)
+    hu = np.where(pulmao, -800.0, 30.0).astype(np.float32)
+    s = saco_pericardico(camaras, hu, x, (3.0, 2.0, 2.0), {"aorta": asc | desc, "esophagus": eso}, [pulmao, eso])
+    ks = np.nonzero(s.any(axis=(1, 2)))[0]
+    assert z[ks].min() == 12 and z[ks].max() == 45
+    k = len(z) // 2
+    assert ndimage.label(s[k])[1] == 1 and (s[k] & asc[k]).sum() == asc[k].sum()
+    assert s[k].sum() > 1.15 * camaras[k].sum()                       # gordura/raiz dos vasos entraram
+    assert not (s & pulmao).any() and not (s & desc).any() and not (s & eso).any()
+
+
+def test_mama_da_pele_ate_a_parede_toracica():
+    """A rede marca a glândula com vãos; o acabamento leva da pele à parede (fora das costelas), do esterno à linha
+    axilar, e corta a cauda fina superior. SRS-CON-046."""
+    from scipy import ndimage
+
+    from tps.ia.posprocessamento import mama_ate_parede
+    x = np.arange(-180, 181, 2.0)
+    y = np.arange(-160, 121, 2.0)
+    z = np.arange(0, 120, 3.0)
+    Z, Y, X = np.meshgrid(z, y, x, indexing="ij")
+    caixa_int = (X / 110) ** 2 + (Y / 80) ** 2 <= 1                       # pulmões/coração
+    costela = ((X / 120) ** 2 + (Y / 90) ** 2 <= 1) & ~caixa_int
+    tronco = (X / 140) ** 2 + (Y / 105) ** 2 <= 1
+    mama = (((X - 75) / 70) ** 2 + ((Y + 100) / 55) ** 2 <= 1) & (Z >= 15) & (Z <= 105)
+    corpo = tronco | mama
+    hu = np.where(costela, 400.0, np.where(caixa_int, -700.0, -90.0)).astype(np.float32)
+    hu[~corpo] = -1000.0
+    glandula = (((X - 75) / 55) ** 2 + ((Y + 110) / 35) ** 2 <= 1) & corpo & ~tronco & (Z >= 15) & (Z <= 105)
+    glandula &= ~((Z > 80) & (np.abs(X - 75) > 12))                        # cauda fina em cima
+    m = mama_ate_parede(glandula, corpo, hu, caixa_int, x, y, (3.0, 2.0, 2.0), "e", True, 0.0)
+    ks = np.nonzero(m.any(axis=(1, 2)))[0]
+    assert z[ks].max() <= 80 and z[ks].min() >= 15                         # a cauda saiu
+    k = int(np.argmin(np.abs(z - 45)))
+    assert ndimage.label(m[k])[1] == 1
+    assert not (m & costela).any() and not (m & caixa_int).any()           # não entra na caixa torácica
+    assert not m[:, :, x < 20].any()                                       # só o lado pedido, fora da linha média
+    borda = corpo[k] & ~ndimage.binary_erosion(corpo[k])
+    assert (m[k] & borda).sum() > 20                                       # chega à pele
+    assert m[k].sum() > 1.2 * glandula[k].sum()                            # preencheu até a parede e a pele
 
 
 def test_mama_fecha_reentrancia_posterior_so_em_gordura():

@@ -1885,26 +1885,27 @@ class Sessao:
                 ks = np.nonzero(v.any(axis=(1, 2)))[0]
                 v = v.copy()
                 v[np.abs(cz - max(cz[ks])) > IA.CABECA_FEMORAL_MM] = False
-            elif pos == "coracao":                    # uma peça só, englobando toda a área cardíaca
-                self.progresso = "IA: fechando o contorno do coração…"
+            elif pos == "coracao":                    # como se desenha: o saco pericárdico inteiro
                 passo = (float(abs(cz[1] - cz[0])) if len(cz) > 1 else 3.0, float(abs(cy[1] - cy[0])),
                          float(abs(cx[1] - cx[0])))
-                vizinhos = [vol_de([c_]) for c_ in ("esophagus", "lung_upper_lobe_left", "lung_lower_lobe_left",
-                                                    "lung_upper_lobe_right", "lung_middle_lobe_right",
-                                                    "lung_lower_lobe_right", "liver", "stomach", "trachea", "spinal_cord")]
-                acab[o] = (lambda w, passo=passo, vizinhos=vizinhos: P.coracao(w, self.ct.hu, passo, vizinhos),
-                           "fechado numa peça só, englobando a área cardíaca")
-            elif pos == "grandes_vasos":              # uma peça só, só acima do coração
+                apoio = {c_: vol_de([c_]) for c_ in ("aorta", "superior_vena_cava", "atrial_appendage_left", "esophagus")}
+                vizinhos = [vol_de([c_]) for c_ in ("esophagus", "liver", "stomach", "trachea", "spinal_cord", *IA._PULMOES)]
+                acab[o] = (lambda w, passo=passo, apoio=apoio, vizinhos=vizinhos:
+                           P.saco_pericardico(w, self.ct.hu, cy, passo, apoio, vizinhos),
+                           "saco pericárdico inteiro: câmaras, gordura pericárdica e raiz dos grandes vasos", True)
+            elif pos == "grandes_vasos":              # uma peça só, acima do coração
                 self.progresso = "IA: unindo os grandes vasos acima do coração…"
                 passo = (float(abs(cz[1] - cz[0])) if len(cz) > 1 else 3.0, float(abs(cy[1] - cy[0])),
                          float(abs(cx[1] - cx[0])))
-                so_vasos = vol_de([c_ for c_ in cls if c_ != "heart"])
-                if so_vasos is None or not so_vasos.any():
+                apoio = {c_: vol_de([c_]) for c_ in (*cls, "esophagus", "atrial_appendage_left")}
+                cor_ = vol_de(["heart"])
+                if cor_ is not None and cor_.any():   # começa onde o coração (saco pericárdico) termina
+                    cor_ = P.saco_pericardico(cor_, self.ct.hu, cy, passo, apoio,
+                                              [vol_de([c_]) for c_ in ("esophagus", "liver", "trachea", *IA._PULMOES)])
+                v = P.grandes_vasos(apoio, cor_, self.ct.hu, cy, cz, passo,
+                                    [vol_de([c_]) for c_ in ("esophagus", "trachea", "spinal_cord")])
+                if not v.any():
                     continue
-                aorta = vol_de(["aorta"])
-                ztopo = float(cz[aorta.any(axis=(1, 2))].max()) if aorta is not None and aorta.any() else None
-                vizinhos = [vol_de([c_]) for c_ in ("esophagus", "trachea", "spinal_cord")]
-                v = P.grandes_vasos(so_vasos, vol_de(["heart"]), self.ct.hu, cz, passo, vizinhos, ztopo)
             elif pos in ("traqueia", "medula"):
                 passo = (float(abs(cz[1] - cz[0])) if len(cz) > 1 else 3.0, float(abs(cy[1] - cy[0])),
                          float(abs(cx[1] - cx[0])))
@@ -1920,14 +1921,27 @@ class Sessao:
             elif pos in ("lado_e", "lado_d") and cls == ["breast"]:
                 if "mamas" not in cache:                  # as duas saem juntas: um corte só, no vale entre elas
                     corpo = self._corpo_ct() if corpo is None else corpo
-                    self.progresso = "IA: separando as mamas e levando o contorno até a pele…"
+                    self.progresso = "IA: separando as mamas e levando o contorno da pele à parede torácica…"
                     passo = (float(abs(cz[1] - cz[0])) if len(cz) > 1 else 3.0, float(abs(cy[1] - cy[0])),
                              float(abs(cx[1] - cx[0])))
                     cache["mamas"] = P.mamas(v, corpo, cx, passo, acabamento=False)
-                    cache["mamas_ok"] = P.mamas(v, corpo, cx, passo, hu=self.ct.hu)
+                    partes = [vol_de([c_]) for c_ in ("heart", "liver", "stomach", "spleen", *IA._PULMOES)]
+                    dentro_ = None
+                    for q in partes:
+                        if q is not None:
+                            dentro_ = q.copy() if dentro_ is None else (dentro_ | q)
+                    if dentro_ is not None and dentro_.any():      # como se desenha: da pele à parede torácica
+                        med = vol_de(["spinal_cord"])
+                        xm = float(np.mean(cx[np.nonzero(med)[2]])) if med is not None and med.any() else None
+                        sobe = bool(len(cz) < 2 or cz[1] > cz[0])
+                        cache["mamas_ok"] = tuple(
+                            P.mama_ate_parede(cache["mamas"][i], corpo, self.ct.hu, dentro_, cx, cy, passo, l_, sobe, xm)
+                            for i, l_ in ((0, "e"), (1, "d")))
+                    else:                                          # sem os órgãos de apoio: só o acabamento simples
+                        cache["mamas_ok"] = P.mamas(v, corpo, cx, passo, hu=self.ct.hu)
                 v = cache["mamas"][0 if pos == "lado_e" else 1]
                 acab[o] = (lambda w, i=(0 if pos == "lado_e" else 1): cache["mamas_ok"][i],
-                           "uma peça só, levada até a pele, sem reentrâncias")
+                           "da pele à parede torácica, do esterno à linha axilar média, numa peça só", True)
             elif pos in ("lado_e", "lado_d"):
                 corpo = self._corpo_ct() if corpo is None else corpo
                 v = P.lado(v, corpo, cx, pos == "lado_e")
@@ -1990,7 +2004,7 @@ class Sessao:
                 continue
             nome, _t, _c, cor, _p = IA.ORGAOS[o]
             self.progresso = f"Revisando {nome}…"
-            fn, motivo = acab.get(o, (None, ""))
+            fn, motivo = acab.get(o, (None, ""))[:2]
             corr, aten, nova = R.revisar(o, v, corpo, passo, fn, motivo)
             finais[o] = nova if nova is not None else v
             rel.append({"orgao": o, "estrutura": nome, "corrigidos": corr, "atencao": aten, "nova": nova, "cor": cor})
@@ -1999,19 +2013,29 @@ class Sessao:
             from tps.ia import revisao_claude as RC
             if RC.disponivel():
                 try:
-                    itens = [{"orgao": r["orgao"], "estrutura": r["estrutura"], "mascara": vols[r["orgao"]],
-                              "achados": r["corrigidos"] + r["atencao"], "acabamento": acab.get(r["orgao"])} for r in rel]
+                    # acabamento que define o órgão (coração, mama): já vai aplicado; a IA revisa o resultado
+                    fixo = {r["orgao"] for r in rel if len(acab.get(r["orgao"], ())) > 2 and r["nova"] is not None}
+                    itens = [{"orgao": r["orgao"], "estrutura": r["estrutura"],
+                              "mascara": r["nova"] if r["orgao"] in fixo else vols[r["orgao"]],
+                              "achados": r["corrigidos"] + r["atencao"],
+                              "acabamento": None if r["orgao"] in fixo else acab.get(r["orgao"], (None,))[:2]
+                              if acab.get(r["orgao"]) else None} for r in rel]
 
                     def prog(t):
                         self.progresso = t
                     ia = RC.revisar(itens, self.ct.hu, corpo, (cx, cy, cz), passo, passo[0] * passo[1] * passo[2] / 1000.0, prog)
                     for r in rel:
                         p = ia["estruturas"][r["estrutura"]]
-                        r["nova"] = p["nova"]
-                        r["corrigidos"] = ([*p["problemas"], "feito: " + "; ".join(p["feito"])] if p["nova"] is not None else [])
+                        if r["orgao"] in fixo:
+                            if p["nova"] is not None:
+                                r["corrigidos"] += [*p["problemas"], "feito: " + "; ".join(p["feito"])]
+                                r["nova"] = p["nova"]
+                        else:
+                            r["nova"] = p["nova"]
+                            r["corrigidos"] = ([*p["problemas"], "feito: " + "; ".join(p["feito"])] if p["nova"] is not None else [])
                         r["atencao"] = list(p["problemas"]) if p["situacao"] == "conferir" else []
                         r["comentario"] = p.get("comentario") or ""
-                        finais[r["orgao"]] = p["nova"] if p["nova"] is not None else vols[r["orgao"]]
+                        finais[r["orgao"]] = r["nova"] if r["nova"] is not None else vols[r["orgao"]]
                     info = {"revisao_por": "ia", "revisao_modelo": ia["modelo"], "revisao_tokens": ia["uso_tokens"],
                             "revisao_registro": ia["registro"]}
                 except Exception as e:  # noqa: BLE001  (sem internet, chave, limite…): as regras continuam valendo

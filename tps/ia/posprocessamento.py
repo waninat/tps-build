@@ -212,6 +212,100 @@ def coracao(m: np.ndarray, hu: np.ndarray, passo_mm: tuple, excluir: list | None
     return out
 
 
+def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dentro: np.ndarray, x: np.ndarray,
+                    y: np.ndarray, passo_mm: tuple, lado: str, z_cresce: bool = True, x_meio: float | None = None, medial_mm: float = 25.0,
+                    posterior_mm: float = 15.0, costela_mm: float = 18.0, hu_osso: float = 150.0,
+                    musculo_mm: float = 4.0, alcance_mm: float = 12.0, topo_frac: float = 0.5,
+                    peitoral_mm: float = 25.0, hu_musculo: float = -10.0) -> np.ndarray:
+    """Mama como se desenha no planejamento: todo o tecido entre a pele e a parede torácica. SRS-CON-046.
+
+    A rede marca a glândula; quem contorna leva da pele até a face externa das costelas, da borda do esterno até a
+    linha axilar média. Em cada corte da mama da rede:
+      caixa torácica = casco convexo de `dentro` (pulmões, coração, fígado…) mais o osso encostado nele (costelas,
+      esterno — até `costela_mm`), seguida corte a corte, mais `musculo_mm` (intercostais);
+      mama = corpo fora da caixa, do lado pedido, a mais de `medial_mm` da linha média e à frente do plano coronal
+      que passa `posterior_mm` atrás do meio da caixa (linha axilar média).
+    A extensão vem da rede: só entra tecido a até `alcance_mm` (3D) da mama marcada por ela, e a ponta superior é
+    cortada onde a área da rede cai abaixo de `topo_frac` da maior (a cauda fina que sobe para a axila/clavícula).
+    Fica a peça ligada à mama da rede; alisada entre cortes."""
+    out = np.zeros_like(mama_ia)
+    if not mama_ia.any() or not dentro.any():
+        return out
+    areas = mama_ia.sum(axis=(1, 2)).astype(float)
+    k_max = int(np.argmax(areas))
+    cima = np.arange(len(areas)) > k_max if z_cresce else np.arange(len(areas)) < k_max
+    mama_ia = mama_ia.copy()
+    mama_ia[cima & (areas < topo_frac * areas[k_max])] = False
+    dz, dy, dx = (abs(float(v)) for v in passo_mm)
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    if x_meio is None:
+        x_meio = float(np.mean(x[np.nonzero(dentro)[2]]))
+    lado_ok = (x > x_meio + medial_mm) if lado == "e" else (x < x_meio - medial_mm)      # +x = esquerda do paciente
+    ks = np.nonzero(mama_ia.any(axis=(1, 2)))[0]
+    kd = np.nonzero(dentro.any(axis=(1, 2)))[0]
+    d18 = _disco(costela_mm, dy, dx)
+    dm = _disco(musculo_mm, dy, dx) if musculo_mm > 0 else None
+    # a caixa é seguida corte a corte a partir do meio do tórax: as costelas de um corte ficam junto da caixa do
+    # corte vizinho, mesmo onde os órgãos de `dentro` já não ocupam a largura toda (abaixo dos pulmões)
+    k_ini = int(kd[np.argmax(dentro[kd].sum(axis=(1, 2)))])
+    ka, kb = min(int(ks.min()), k_ini), max(int(ks.max()), k_ini)
+    cx_: dict[int, np.ndarray] = {}
+    for k in [k_ini] + list(range(k_ini + 1, kb + 1)) + list(range(k_ini - 1, ka - 1, -1)):
+        viz = cx_.get(k - 1 if k > k_ini else k + 1)
+        nucleo = _casco(dentro[k]) if dentro[k].any() else np.zeros_like(dentro[k])
+        if viz is not None:
+            perto = ndimage.binary_dilation(viz, structure=d18) & ~ndimage.binary_erosion(viz, structure=d18)
+            nucleo = nucleo | ((hu[k] > hu_osso) & perto & corpo[k])
+            if not nucleo.any():
+                nucleo = viz
+        else:
+            nucleo = nucleo | ((hu[k] > hu_osso) & ndimage.binary_dilation(nucleo, structure=d18) & corpo[k])
+        cx_[k] = _casco(nucleo)
+
+    def caixa(k: int) -> np.ndarray:
+        return ndimage.binary_dilation(cx_[k], structure=dm) if dm is not None else cx_[k]
+
+    meios = []
+    cxs = {int(k): caixa(int(k)) for k in ks}
+    for k in ks:
+        jj = np.nonzero(cxs[int(k)].any(axis=1))[0]
+        meios.append(0.5 * (y[jj.min()] + y[jj.max()]))
+    y_post = float(np.median(meios)) + posterior_mm        # +y = posterior
+    frente = (y < y_post)[:, None]
+    k0, k1 = int(ks.min()), int(ks.max())
+    jj, ii = np.nonzero(mama_ia.any(axis=0))
+    mg = int(np.ceil(alcance_mm / min(dy, dx))) + 1
+    j0, j1, i0, i1 = max(0, jj.min() - mg), jj.max() + mg + 1, max(0, ii.min() - mg), ii.max() + mg + 1
+    perto = np.zeros_like(mama_ia)
+    perto[k0:k1 + 1, j0:j1, i0:i1] = ndimage.distance_transform_edt(~mama_ia[k0:k1 + 1, j0:j1, i0:i1],
+                                                                    sampling=(dz, dy, dx)) <= alcance_mm
+    for k in ks:
+        no_corte = np.zeros_like(perto[k])                 # e a até 2 × alcance da mama da rede no próprio corte
+        no_corte[j0:j1, i0:i1] = ndimage.distance_transform_edt(~mama_ia[k, j0:j1, i0:i1],
+                                                                sampling=(dy, dx)) <= 2 * alcance_mm
+        out[k] = corpo[k] & ~cxs[int(k)] & frente & lado_ok[None, :] & perto[k] & no_corte
+        if peitoral_mm > 0 and out[k].any():               # músculo encostado na parede (peitoral, serrátil) fica fora
+            junto = ndimage.binary_dilation(cxs[int(k)], structure=_disco(peitoral_mm, dy, dx))
+            mus = ndimage.binary_opening((hu[k] > hu_musculo) & out[k] & junto, structure=_disco(1.5, dy, dx))
+            lab, n = ndimage.label(mus)
+            if n:
+                toca = np.unique(lab[ndimage.binary_dilation(cxs[int(k)], structure=_disco(8.0, dy, dx)) & mus])
+                out[k] &= ~np.isin(lab, toca[toca > 0])
+    lab, n = ndimage.label(out[k0:k1 + 1])
+    if n > 1:                                              # só o que está ligado à mama da rede
+        ids = np.unique(lab[mama_ia[k0:k1 + 1]])
+        out[k0:k1 + 1] = np.isin(lab, ids[ids > 0])
+    d5, d3 = _disco(5.0, dy, dx), _disco(3.0, dy, dx)
+    r5 = d5.shape[0] // 2 + 1
+    for k in range(k0, k1 + 1):                            # borda lisa: fecha as reentrâncias e tira as pontas
+        if not out[k].any():
+            continue
+        f = ndimage.binary_closing(np.pad(out[k], r5), structure=d3)[r5:-r5, r5:-r5] & corpo[k]
+        a = ndimage.binary_opening(f, structure=d5)
+        out[k] = _maior(ndimage.binary_fill_holes(a if a.any() else f))
+    return out
+
+
 def _casco(m2: np.ndarray) -> np.ndarray:
     """Casco convexo de uma máscara 2D (devolve a própria máscara quando não dá: poucos pontos, colineares)."""
     jj, ii = np.nonzero(m2)
@@ -298,36 +392,140 @@ def medula(m: np.ndarray, hu: np.ndarray, passo_mm: tuple, hu_osso: float = 250.
     return final
 
 
-def grandes_vasos(vasos: np.ndarray, coracao_m: np.ndarray | None, hu: np.ndarray, z: np.ndarray, passo_mm: tuple,
-                  excluir: list | None = None, z_topo: float | None = None, fechar_mm: float = 12.0,
-                  hu_ar: float = -350.0, hu_osso: float = 250.0) -> np.ndarray:
-    """Grandes vasos como uma peça só, acima do coração. SRS-CON-050.
+def grandes_vasos(vasos: dict, coracao_m: np.ndarray | None, hu: np.ndarray, y: np.ndarray, z: np.ndarray,
+                  passo_mm: tuple, excluir: list | None = None, hu_ar: float = -350.0, hu_osso: float = 250.0,
+                  margem_mm: float = 3.0) -> np.ndarray:
+    """Grandes vasos como uma peça só, do topo do coração ao fim dos vasos braquiocefálicos. SRS-CON-050.
 
-    `vasos` = união das classes (aorta, cava superior, veias pulmonares, tronco e veias braquiocefálicas). Só os
-    cortes acima do topo do coração e até `z_topo` (topo do arco aórtico). Em cada corte os vasos são unidos por um
-    fechamento (vãos de até 2 × `fechar_mm`), os buracos preenchidos e fica a maior peça — a aorta descendente,
-    longe do grupo, fica de fora abaixo do arco. Não entra em ar, osso nem nos órgãos de `excluir`."""
-    out = np.zeros_like(vasos)
-    if not vasos.any():
+    `vasos` = {classe: máscara} (aorta, cava superior, tronco e veias braquiocefálicas, esôfago para a referência).
+    Em cada corte: casco convexo de (aorta ascendente e arco ∪ cava ∪ braquiocefálicos), mais `margem_mm`; o que foi
+    acrescentado não entra em ar nem osso, e nada entra nos órgãos de `excluir` (traqueia, esôfago, medula) nem na
+    aorta descendente. Alisado entre cortes; uma peça por corte."""
+    aorta = vasos.get("aorta")
+    forma = next(v for v in vasos.values() if v is not None).shape
+    out = np.zeros(forma, bool)
+    if aorta is None or not aorta.any():
         return out
-    _dz, dy, dx = (abs(float(v)) for v in passo_mm)
+    dz, dy, dx = (abs(float(v)) for v in passo_mm)
     z = np.asarray(z, float)
-    sel = vasos.any(axis=(1, 2))
-    if coracao_m is not None and coracao_m.any():
+    tem_cor = coracao_m is not None and coracao_m.any()
+    ref_y = _ref_posterior(vasos.get("esophagus"), coracao_m if tem_cor else aorta, y, forma[0])
+    asc = _aorta_anterior(aorta, y, ref_y)
+    base = asc.copy()
+    for n in ("superior_vena_cava", "brachiocephalic_trunk", "brachiocephalic_vein_left", "brachiocephalic_vein_right"):
+        if vasos.get(n) is not None:
+            base |= vasos[n]
+    sel = base.any(axis=(1, 2))                       # até onde vão os vasos braquiocefálicos
+    if tem_cor:
         sel &= z > float(z[coracao_m.any(axis=(1, 2))].max())
-    if z_topo is not None:
-        sel &= z <= z_topo + 1e-3
-    disco = _disco(fechar_mm, dy, dx)
-    r = disco.shape[0] // 2 + 1
+    fora = aorta & ~asc
+    for e in excluir or []:
+        if e is not None:
+            fora = fora | e
+    d = _disco(margem_mm, dy, dx) if margem_mm > 0 else None
     for k in np.nonzero(sel)[0]:
-        fora = (hu[k] < hu_ar) | (hu[k] > hu_osso)
-        for e in excluir or []:
-            if e is not None:
-                fora = fora | e[k]
-        f = ndimage.binary_closing(np.pad(vasos[k], r), structure=disco)[r:-r, r:-r] | vasos[k]
-        f = f & ~fora
-        f = ndimage.binary_fill_holes(f) & ~(hu[k] < hu_ar)
-        out[k] = _maior(f)
+        h = _casco(base[k])
+        if d is not None:
+            h = ndimage.binary_dilation(h, structure=d)
+        novo = h & ~base[k] & ~((hu[k] < hu_ar) | (hu[k] > hu_osso))
+        out[k] = (base[k] | novo) & ~fora[k] & ~(hu[k] < hu_ar)
+    ks = np.nonzero(out.any(axis=(1, 2)))[0]
+    if not len(ks):
+        return out
+    k0, k1 = int(ks.min()), int(ks.max())
+    nz_ = max(1, int(round(4.0 / dz)))
+    rec = out[k0:k1 + 1]
+    f = ndimage.binary_closing(np.pad(rec, ((nz_, nz_), (0, 0), (0, 0)), mode="edge"),
+                               structure=np.ones((2 * nz_ + 1, 1, 1), bool))[nz_:-nz_]
+    f = (f | rec) & ~fora[k0:k1 + 1] & ~(hu[k0:k1 + 1] < hu_ar)
+    d2 = _disco(2.0, dy, dx)
+    for q in range(f.shape[0]):
+        a = ndimage.binary_opening(f[q], structure=d2)
+        f[q] = _maior(ndimage.binary_fill_holes(a if a.any() else f[q]) & ~fora[k0 + q])
+    out[k0:k1 + 1] = f
+    return out
+
+
+def _aorta_anterior(aorta: np.ndarray, y: np.ndarray, ref_y: np.ndarray, folga_mm: float = 30.0) -> np.ndarray:
+    """Parte da aorta que chega à frente da referência (esôfago) em cada corte: ascendente e arco. A descendente —
+    peça que não passa de `folga_mm` à frente do esôfago — sai."""
+    out = np.zeros_like(aorta)
+    for k in np.nonzero(aorta.any(axis=(1, 2)))[0]:
+        lab, n = ndimage.label(aorta[k])
+        for q in range(1, n + 1):
+            jj = np.nonzero(lab == q)[0]
+            if float(np.min(y[jj])) < ref_y[k] - folga_mm:       # +y = posterior
+                out[k] |= lab == q
+    return out
+
+
+def _ref_posterior(esofago, coracao_m, y, nz) -> np.ndarray:
+    """y (mm) do esôfago em cada corte; onde não há esôfago, o do corte mais próximo; sem esôfago nenhum, 45 mm atrás
+    do centro do coração."""
+    ref = np.full(nz, np.nan)
+    if esofago is not None and esofago.any():
+        for k in np.nonzero(esofago.any(axis=(1, 2)))[0]:
+            ref[k] = float(np.mean(y[np.nonzero(esofago[k])[0]]))
+        ok = np.nonzero(~np.isnan(ref))[0]
+        ref = np.interp(np.arange(nz), ok, ref[ok])
+    else:
+        ref[:] = float(np.mean(y[np.nonzero(coracao_m)[1]])) + 45.0
+    return ref
+
+
+def saco_pericardico(coracao_m: np.ndarray, hu: np.ndarray, y: np.ndarray, passo_mm: tuple, vasos: dict | None = None,
+                     excluir: list | None = None, hu_ar: float = -350.0, hu_osso: float = 250.0,
+                     pericardio_mm: float = 5.0) -> np.ndarray:
+    """Coração como se desenha no planejamento: o saco pericárdico inteiro. SRS-CON-047.
+
+    A rede marca as câmaras; quem contorna inclui a gordura pericárdica e a raiz dos grandes vasos (aorta ascendente,
+    tronco pulmonar, cava). Em cada corte entre a base e o topo do coração da rede: casco convexo de (coração ∪
+    aorta à frente do esôfago ∪ cava superior ∪ apêndice atrial), mais `pericardio_mm` de tecido em volta; o que foi
+    acrescentado não entra em ar, osso nem nos órgãos de `excluir` (pulmões, esôfago, fígado, aorta descendente…). Depois alisa em z e preenche buracos."""
+    if not coracao_m.any():
+        return coracao_m
+    dz, dy, dx = (abs(float(v)) for v in passo_mm)
+    vasos = vasos or {}
+    ks = np.nonzero(coracao_m.any(axis=(1, 2)))[0]
+    k0, k1 = int(ks.min()), int(ks.max())
+    base = coracao_m.copy()
+    ref_y = _ref_posterior(vasos.get("esophagus"), coracao_m, y, coracao_m.shape[0])
+    aorta = vasos.get("aorta")
+    desc = None
+    if aorta is not None and aorta.any():
+        asc = _aorta_anterior(aorta, y, ref_y)
+        base |= asc
+        desc = aorta & ~asc
+    for n in ("superior_vena_cava", "atrial_appendage_left"):
+        if vasos.get(n) is not None:
+            base |= vasos[n]
+    fora = np.zeros_like(coracao_m)
+    for e in list(excluir or []) + [desc]:
+        if e is not None:
+            fora |= e
+    out = np.zeros_like(coracao_m)
+    for k in range(k0, k1 + 1):
+        if not base[k].any():
+            continue
+        h = _casco(base[k])
+        novo = h & ~base[k] & ~((hu[k] < hu_ar) | (hu[k] > hu_osso))
+        out[k] = (base[k] | novo) & ~fora[k] & ~(hu[k] < hu_ar)
+        if pericardio_mm > 0 and out[k].any():           # gordura e folheto pericárdicos em volta das câmaras
+            cresc = ndimage.binary_dilation(out[k], structure=_disco(pericardio_mm, dy, dx))
+            out[k] |= cresc & ~fora[k] & ~((hu[k] < hu_ar) | (hu[k] > hu_osso))
+    # alisa entre cortes (fechamento curto em z) sem crescer além das pontas, e uma peça só por corte
+    j, i = np.nonzero(out.any(axis=0))
+    j0, j1, i0, i1 = max(0, j.min() - 2), j.max() + 3, max(0, i.min() - 2), i.max() + 3
+    rec = out[k0:k1 + 1, j0:j1, i0:i1]
+    nz_ = max(1, int(round(4.0 / dz)))
+    est = np.ones((2 * nz_ + 1, 1, 1), bool)
+    f = ndimage.binary_closing(np.pad(rec, ((nz_, nz_), (0, 0), (0, 0)), mode="edge"), structure=est)[nz_:-nz_]
+    f = (f | rec) & ~fora[k0:k1 + 1, j0:j1, i0:i1] & ~(hu[k0:k1 + 1, j0:j1, i0:i1] < hu_ar)
+    d2 = _disco(3.0, dy, dx)
+    for q in range(f.shape[0]):
+        a = ndimage.binary_opening(f[q], structure=d2)
+        f[q] = _maior(ndimage.binary_fill_holes(a if a.any() else f[q]))
+    out[k0:k1 + 1, j0:j1, i0:i1] = f
     return out
 
 
