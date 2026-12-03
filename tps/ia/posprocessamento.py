@@ -214,9 +214,9 @@ def coracao(m: np.ndarray, hu: np.ndarray, passo_mm: tuple, excluir: list | None
 
 def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dentro: np.ndarray, x: np.ndarray,
                     y: np.ndarray, passo_mm: tuple, lado: str, z_cresce: bool = True, x_meio: float | None = None, medial_mm: float = 32.0,
-                    posterior_mm: float = 4.0, costela_mm: float = 18.0, hu_osso: float = 150.0,
+                    posterior_mm: float = 6.0, costela_mm: float = 18.0, hu_osso: float = 150.0,
                     musculo_mm: float = 4.0, alcance_mm: float = 12.0, topo_frac: float = 0.5,
-                    pele_mm: float = 8.0, hu_musculo: float = -10.0, peitoral_mm: float = 40.0, fundo_mm: float = 6.0,
+                    pele_mm: float = 8.0, hu_musculo: float = -10.0, peitoral_mm: float = 40.0, peitoral_abaixo_mm: float = 30.0, intercostal_mm: float = 3.0, fundo_mm: float = 6.0,
                     faixa_mm: float = 20.0) -> np.ndarray:
     """Mama como se desenha no planejamento: todo o tecido entre a pele e a parede torácica. SRS-CON-046.
 
@@ -263,15 +263,26 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
             nucleo = nucleo | ((hu[k] > hu_osso) & ndimage.binary_dilation(nucleo, structure=d18) & corpo[k])
         cx_[k] = _casco(nucleo)
 
+    # o peitoral só existe da altura da maior área da mama para cima (com `peitoral_abaixo_mm` de folga); mais
+    # abaixo o músculo junto às costelas é parede abdominal, e a faixa vai até as costelas
+    passo_k = (ks - k_max) * (1 if z_cresce else -1) * dz
+    tira_musculo = {int(k): bool(passo_k[n] >= -peitoral_abaixo_mm) for n, k in enumerate(ks)}
+    dm2 = _disco(musculo_mm + intercostal_mm, dy, dx)      # na altura do peitoral: mais os intercostais/serrátil
+
     def caixa(k: int) -> np.ndarray:
+        if tira_musculo.get(k):
+            return ndimage.binary_dilation(cx_[k], structure=dm2)
         return ndimage.binary_dilation(cx_[k], structure=dm) if dm is not None else cx_[k]
 
     cxs = {int(k): caixa(int(k)) for k in ks}
     # limite posterior (linha axilar): acompanha a borda posterior da mama da rede, corte a corte, `posterior_mm` à
     # frente dela; nos cortes das pontas (pouca mama) vale o do corte cheio mais próximo; suavizado em z
-    cheio = [int(k) for k in ks if areas[k] >= 0.3 * areas[k_max]]
-    ypk = {k: float(y[np.nonzero(mama_ia[k])[0]].max() ) for k in cheio}
-    bruto = np.array([ypk[min(cheio, key=lambda q: abs(q - int(k)))] for k in ks])
+    # nas pontas (área da rede < 75% da maior) a glândula afila mais depressa do que a faixa que se desenha: vale a
+    # média entre a borda do próprio corte e a do corte cheio mais próximo, sem o recuo
+    cheio = [int(k) for k in ks if areas[k] >= 0.75 * areas[k_max]]
+    yk = {int(k): float(y[np.nonzero(mama_ia[k])[0]].max()) for k in ks}
+    bruto = np.array([yk[int(k)] if int(k) in cheio else
+                      0.5 * (yk[int(k)] + yk[min(cheio, key=lambda q: abs(q - int(k)))]) + posterior_mm for k in ks])
     nj = min(len(bruto), 9)
     liso = np.convolve(np.pad(bruto, nj // 2, mode="edge"), np.ones(nj) / nj, mode="valid")[:len(bruto)]
     frentes = {int(k): (y < liso[n] - posterior_mm)[:, None] for n, k in enumerate(ks)}
@@ -289,12 +300,14 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
         # gordura: a que está colada na mama da rede, nas reentrâncias dela ou a pouca profundidade (a faixa entre a
         # pele e a parede fora da glândula); a gordura funda longe da rede (axila) não entra
         o = limite & (mama_ia[k] | raso | (gord & ((dist <= fundo_mm) | (prof <= faixa_mm) | _casco(mama_ia[k]))))
+        if not tira_musculo[int(k)]:                       # abaixo do peitoral: a faixa inteira até as costelas
+            o = limite & (o | (prof <= faixa_mm + 10.0))
         # músculo = tecido não gorduroso em peça que encosta na parede (o peitoral nasce no esterno e nas
         # costelas); sai ele e tudo o que fica entre ele e a parede (a "sombra" dele vista da parede)
         dcx, (fj, fi) = ndimage.distance_transform_edt(~cx_k, sampling=(dy, dx), return_indices=True)
         mus = ndimage.binary_opening(limite & ~gord & ~raso, structure=_disco(1.0, dy, dx))
         lab, n = ndimage.label(mus)
-        if n:
+        if n and tira_musculo[int(k)]:
             toca = np.unique(lab[(dcx <= 8.0) & mus])
             mus = np.isin(lab, toca[toca > 0]) & (dcx <= peitoral_mm)
             if mus.any():

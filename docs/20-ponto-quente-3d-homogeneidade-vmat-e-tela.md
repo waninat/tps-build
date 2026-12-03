@@ -188,3 +188,8 @@ Mama, quarta passada: o peitoral sai por "sombra" — tecido não gorduroso em p
 que fica entre ele e a parede (mesmo ponto mais próximo da caixa), estendido ~12 mm ao longo da parede; a borda
 profunda passa a seguir a face anterior do músculo. Abertura/fechamento de 5 cortes em z tira entalhes no sagital.
 Dice 0,97; 1509 cc contra 1490 cc.
+Mama, quinta passada (cortes inferiores e médios): o músculo só é tirado da altura da maior área da mama − 30 mm
+para cima (peitoral); abaixo disso a faixa vai inteira até as costelas, músculo da parede abdominal incluído. Nas
+pontas (área da rede < 75% da maior) o limite posterior é a média entre a borda do corte e a do corte cheio mais
+próximo. Na altura do peitoral a caixa ganha mais 3 mm (intercostais/serrátil); recuo posterior de 6 mm.
+Dice 0,977; 1505 cc contra 1490 cc.
