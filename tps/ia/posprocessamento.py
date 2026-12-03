@@ -277,12 +277,14 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
     cxs = {int(k): caixa(int(k)) for k in ks}
     # limite posterior (linha axilar): acompanha a borda posterior da mama da rede, corte a corte, `posterior_mm` à
     # frente dela; nos cortes das pontas (pouca mama) vale o do corte cheio mais próximo; suavizado em z
-    # nas pontas (área da rede < 75% da maior) a glândula afila mais depressa do que a faixa que se desenha: vale a
+    # na ponta inferior (área da rede < 75% da maior) a glândula afila mais depressa do que a faixa que se desenha: vale a
     # média entre a borda do próprio corte e a do corte cheio mais próximo, sem o recuo
     cheio = [int(k) for k in ks if areas[k] >= 0.75 * areas[k_max]]
     yk = {int(k): float(y[np.nonzero(mama_ia[k])[0]].max()) for k in ks}
+    acima = {int(k): bool((k - k_max) * (1 if z_cresce else -1) > 0) for k in ks}
     bruto = np.array([yk[int(k)] if int(k) in cheio else
-                      0.5 * (yk[int(k)] + yk[min(cheio, key=lambda q: abs(q - int(k)))]) + posterior_mm for k in ks])
+                      (yk[int(k)] + posterior_mm if acima[int(k)] else      # ponta superior: a borda do próprio corte
+                       0.5 * (yk[int(k)] + yk[min(cheio, key=lambda q: abs(q - int(k)))]) + posterior_mm) for k in ks])
     nj = min(len(bruto), 9)
     liso = np.convolve(np.pad(bruto, nj // 2, mode="edge"), np.ones(nj) / nj, mode="valid")[:len(bruto)]
     frentes = {int(k): (y < liso[n] - posterior_mm)[:, None] for n, k in enumerate(ks)}
