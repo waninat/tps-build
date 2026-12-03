@@ -113,17 +113,18 @@ def config() -> dict:
             d = {}
     chave = os.environ.get("ANTHROPIC_API_KEY") or d.get("chave") or ""
     return {"chave": chave, "modelo": d.get("modelo") or MODELO_PADRAO, "ativo": bool(d.get("ativo", True)),
-            "da_variavel": bool(os.environ.get("ANTHROPIC_API_KEY"))}
+            "revisao_imagens": bool(d.get("revisao_imagens", False)), "da_variavel": bool(os.environ.get("ANTHROPIC_API_KEY"))}
 
 
 def estado() -> dict:
     c = config()
     return {"configurado": bool(c["chave"]), "ativo": c["ativo"] and bool(c["chave"]), "modelo": c["modelo"],
-            "modelos": MODELOS, "chave_final": c["chave"][-4:] if c["chave"] else "",
+            "modelos": MODELOS, "revisao_imagens": c["revisao_imagens"], "chave_final": c["chave"][-4:] if c["chave"] else "",
             "da_variavel": c["da_variavel"]}
 
 
-def salvar_config(chave: str | None, modelo: str | None, ativo: bool | None) -> dict:
+def salvar_config(chave: str | None, modelo: str | None, ativo: bool | None,
+                  revisao_imagens: bool | None = None) -> dict:
     f = _arq_config()
     f.parent.mkdir(parents=True, exist_ok=True)
     d = (yaml.safe_load(f.read_text(encoding="utf-8")) or {}) if f.exists() else {}
@@ -135,6 +136,8 @@ def salvar_config(chave: str | None, modelo: str | None, ativo: bool | None) -> 
         d["modelo"] = modelo
     if ativo is not None:
         d["ativo"] = bool(ativo)
+    if revisao_imagens is not None:                  # revisão dos contornos: envia recortes da TC (sem nome/ID)
+        d["revisao_imagens"] = bool(revisao_imagens)
     f.write_text(yaml.safe_dump(d, allow_unicode=True), encoding="utf-8")
     try:
         os.chmod(f, 0o600)

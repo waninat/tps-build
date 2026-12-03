@@ -143,3 +143,11 @@ O caso exato do usuário (quente posterior) não foi reproduzido: faltam as opç
   entregou; a corrigida é criada como `<nome>_IA`. O que não tem correção automática sai como "conferir". A tela
   mostra o relatório; na pasta de entrada ele vai para os avisos do caso. Os modelos de plano continuam casando
   com o nome original.
+- **Revisão dos delineamentos pela IA** (`tps/ia/revisao_claude.py`; `revisar: "auto" | "ia" | "regras" | false`):
+  uma imagem por estrutura (6 axiais + coronal + sagital, recortados em volta do órgão, contorno em amarelo) mais
+  volume, extensão e achados das regras. A IA responde `ok` / `ajustar` (operações de uma lista fixa, executadas
+  pelo TPS numa cópia) / `conferir`. Havendo correção, uma segunda chamada mostra antes (amarelo) e depois (ciano)
+  e ela aceita ou recusa; só correção aceita vira `<nome>_IA`. Exige `revisao_imagens: true` na configuração do
+  assistente (desligado de fábrica): é a única função que envia recortes da TC — sem nome, ID ou cabeçalho. Sem
+  autorização, sem chave ou com falha da API, vale a revisão por regras, com aviso. Tudo o que foi enviado
+  (imagens incluídas) fica em `<dados>/ia/claude/revisao-…/`.

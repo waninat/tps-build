@@ -195,6 +195,74 @@ def test_revisao_cria_estrutura_ia_sem_mexer_na_original(cli, monkeypatch):
     assert "revisao" not in r2
 
 
+def test_revisao_pela_ia_com_imagens_confirma_antes_de_criar(cli, monkeypatch, tmp_path):
+    """Revisão por IA: recebe uma imagem por estrutura, escolhe as correções, o TPS aplica numa cópia e a IA confere
+    o antes/depois; só correção aceita vira _IA. Sem a autorização de enviar imagens, vale a revisão por regras.
+    SRS-CON-056."""
+    from types import SimpleNamespace
+    from tps.app.servidor import SESSOES
+    from tps.ia import segmentacao as IA
+    from tps.planejamento import assistente_claude as C
+    c, sid, _ = cli
+    s = SESSOES[sid]
+    polys = list(s.estruturas["PTV_fantoma"].contornos)
+    zs = sorted({round(float(p[0, 2]), 2) for p in polys})
+    furado = [p for p in polys if round(float(p[0, 2]), 2) != zs[len(zs) // 2]]
+    monkeypatch.setattr(IA, "segmentar", lambda arqs, orgaos, **k: {"urinary_bladder": furado, "prostate": polys})
+
+    class Falso:
+        def __init__(self, roteiro):
+            self.roteiro, self.chamadas, self.messages = list(roteiro), [], self
+
+        def create(self, **kw):
+            self.chamadas.append(kw)
+            nome, est = self.roteiro.pop(0)
+            return SimpleNamespace(usage=SimpleNamespace(input_tokens=900, output_tokens=80),
+                                   content=[{"type": "tool_use", "id": "t", "name": nome, "input": {"estruturas": est}}])
+
+    monkeypatch.setattr(C, "config", lambda: {"chave": "sk-x", "modelo": "claude-opus-5-5", "ativo": True,
+                                              "revisao_imagens": False, "da_variavel": False})
+    r = _ok(c.post(f"/api/{sid}/contorno/ia", json={"orgaos": ["bexiga", "prostata"], "suavizar_mm": 0, "revisar": "ia"}))["contorno"]
+    assert r["revisao_por"] == "regras" and "não está ligada" in r["revisao_aviso"]      # sem autorização: nada sai
+    monkeypatch.setattr(C, "config", lambda: {"chave": "sk-x", "modelo": "claude-opus-5-5", "ativo": True,
+                                              "revisao_imagens": True, "da_variavel": False})
+    falso = Falso([
+        ("parecer_estruturas", [
+            {"estrutura": "Bexiga", "situacao": "ajustar", "problemas": ["quadro COR: um corte sem contorno no meio"],
+             "correcoes": [{"op": "regras"}]},
+            {"estrutura": "Prostata", "situacao": "conferir", "problemas": ["mesma forma da bexiga: órgão errado?"]}]),
+        ("confirmar_correcoes", [{"estrutura": "Bexiga", "aceitar": True, "comentario": "corte preenchido"}])])
+    monkeypatch.setattr(C, "_cliente", lambda chave: falso)
+    s.estruturas.pop("Bexiga_IA", None)
+    r = _ok(c.post(f"/api/{sid}/contorno/ia", json={"orgaos": ["bexiga", "prostata"], "suavizar_mm": 0}))["contorno"]
+    rev = {x["estrutura"]: x for x in r["revisao"]}
+    assert r["revisao_por"] == "ia" and r["corrigidas"] == ["Bexiga_IA"]
+    assert rev["Bexiga"]["situacao"] == "corrigida" and "quadro COR" in rev["Bexiga"]["corrigidos"][0]
+    assert rev["Prostata"]["situacao"] == "atencao" and "órgão errado" in rev["Prostata"]["atencao"][0]
+    assert s.estruturas["Bexiga_IA"].mascara.sum() > s.estruturas["Bexiga"].mascara.sum()
+    enviado = falso.chamadas[0]["messages"][0]["content"]
+    imgs = [b for b in enviado if b["type"] == "image"]
+    assert len(imgs) == 2 and imgs[0]["source"]["media_type"] == "image/png"
+    texto = " ".join(b["text"] for b in enviado if b["type"] == "text")
+    assert "FANTOMA" not in texto.upper().replace("PTV_FANTOMA", "") and "achados_das_regras" in texto   # sem nome/ID
+    assert len([b for b in falso.chamadas[1]["messages"][0]["content"] if b["type"] == "image"]) == 1
+    # correção recusada na conferência não vira estrutura
+    falso2 = Falso([("parecer_estruturas", [{"estrutura": "Bexiga", "situacao": "ajustar", "correcoes": [{"op": "regras"}]},
+                                            {"estrutura": "Prostata", "situacao": "ok"}]),
+                    ("confirmar_correcoes", [{"estrutura": "Bexiga", "aceitar": False, "comentario": "ficou pior"}])])
+    monkeypatch.setattr(C, "_cliente", lambda chave: falso2)
+    s.remover_estrutura("Bexiga_IA")
+    r = _ok(c.post(f"/api/{sid}/contorno/ia", json={"orgaos": ["bexiga", "prostata"], "suavizar_mm": 0}))["contorno"]
+    assert r["corrigidas"] == [] and "Bexiga_IA" not in s.estruturas
+    assert any("recusada" in t for t in {x["estrutura"]: x for x in r["revisao"]}["Bexiga"]["atencao"])
+    # falha da API: cai nas regras, com aviso
+    def quebra(chave):
+        raise RuntimeError("Connection error")
+    monkeypatch.setattr(C, "_cliente", quebra)
+    r = _ok(c.post(f"/api/{sid}/contorno/ia", json={"orgaos": ["bexiga"], "suavizar_mm": 0}))["contorno"]
+    assert r["revisao_por"] == "regras" and "falhou" in r["revisao_aviso"] and r["corrigidas"] == ["Bexiga_IA"]
+
+
 def test_reto_do_colon_corta_na_retossigmoide():
     from tps.ia import posprocessamento as P
     x = y = np.arange(-100, 101, 2.0)

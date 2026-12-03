@@ -1834,7 +1834,7 @@ class Sessao:
                                for n in criadas.values()}}
 
     def segmentar_ia(self, orgaos: list[str], reto_zmax_mm: float | None = None, suavizar_mm: float = 2.0,
-                     revisar: bool = True) -> dict:
+                     revisar=True) -> dict:
         """Órgãos por IA (TotalSegmentator local) e os derivados dela (reto, parede retal, canal anal, bowel bag,
         mama de cada lado, cabeças femorais). Cria/substitui só estruturas do TPS; o RTSTRUCT original não muda."""
         from tps.ia import posprocessamento as P
@@ -1964,16 +1964,20 @@ class Sessao:
         self._registrar("Segmentação automática: " + ", ".join(criadas) + " — revise antes de usar")
         out = {"criadas": criadas, "nao_encontrados": faltam}
         if revisar:
-            out["revisao"] = self._revisar_delineamentos(orgaos, vols, acab, corpo, cz, cy, cx, float(suavizar_mm))
+            out["revisao"], info = self._revisar_delineamentos(orgaos, vols, acab, corpo, cz, cy, cx,
+                                                               float(suavizar_mm), revisar)
+            out.update(info)
             out["corrigidas"] = [r["corrigida"] for r in out["revisao"] if r.get("corrigida")]
         self.progresso = None
         if z_reto is not None:
             out["reto_limite_superior_mm"] = round(z_reto, 1)
         return out
 
-    def _revisar_delineamentos(self, orgaos, vols, acab, corpo, cz, cy, cx, suavizar_mm: float) -> list[dict]:
+    def _revisar_delineamentos(self, orgaos, vols, acab, corpo, cz, cy, cx, suavizar_mm: float, modo=True):
         """Revisão automática logo depois da segmentação: o que precisa de ajuste sai numa estrutura nova, com _IA
-        no fim do nome; a original fica como a segmentação entregou. SRS-CON-055."""
+        no fim do nome; a original fica como a segmentação entregou. SRS-CON-055/056.
+        modo: True/"auto" = pela IA (olhando as imagens) se estiver configurada e autorizada, senão pelas regras;
+        "ia" = pede a IA (cai nas regras, com aviso, se não der); "regras" = só as regras."""
         from tps.ia import revisao as R
         from tps.ia import segmentacao as IA
         corpo = self._corpo_ct() if corpo is None else corpo
@@ -1990,6 +1994,32 @@ class Sessao:
             corr, aten, nova = R.revisar(o, v, corpo, passo, fn, motivo)
             finais[o] = nova if nova is not None else v
             rel.append({"orgao": o, "estrutura": nome, "corrigidos": corr, "atencao": aten, "nova": nova, "cor": cor})
+        info = {"revisao_por": "regras"}
+        if modo in (True, "auto", "ia"):
+            from tps.ia import revisao_claude as RC
+            if RC.disponivel():
+                try:
+                    itens = [{"orgao": r["orgao"], "estrutura": r["estrutura"], "mascara": vols[r["orgao"]],
+                              "achados": r["corrigidos"] + r["atencao"], "acabamento": acab.get(r["orgao"])} for r in rel]
+
+                    def prog(t):
+                        self.progresso = t
+                    ia = RC.revisar(itens, self.ct.hu, corpo, (cx, cy, cz), passo, passo[0] * passo[1] * passo[2] / 1000.0, prog)
+                    for r in rel:
+                        p = ia["estruturas"][r["estrutura"]]
+                        r["nova"] = p["nova"]
+                        r["corrigidos"] = ([*p["problemas"], "feito: " + "; ".join(p["feito"])] if p["nova"] is not None else [])
+                        r["atencao"] = list(p["problemas"]) if p["situacao"] == "conferir" else []
+                        r["comentario"] = p.get("comentario") or ""
+                        finais[r["orgao"]] = p["nova"] if p["nova"] is not None else vols[r["orgao"]]
+                    info = {"revisao_por": "ia", "revisao_modelo": ia["modelo"], "revisao_tokens": ia["uso_tokens"],
+                            "revisao_registro": ia["registro"]}
+                except Exception as e:  # noqa: BLE001  (sem internet, chave, limite…): as regras continuam valendo
+                    from tps.planejamento import assistente_claude as C
+                    info["revisao_aviso"] = f"Revisão por IA falhou ({C.mensagem_erro(e)}): feita pelas regras"
+            elif modo == "ia":
+                info["revisao_aviso"] = ("Revisão por IA não está ligada (Ferramentas › Assistente de IA › enviar recortes "
+                                         "da TC): feita pelas regras")
         derivados = {"reto": {"parede_retal", "canal_anal", "colon", "bowel_bag"}, "parede_retal": {"reto", "canal_anal", "colon", "bowel_bag"},
                      "canal_anal": {"reto", "parede_retal", "colon", "bowel_bag"}, "colon": {"reto", "parede_retal", "canal_anal", "bowel_bag"},
                      "bowel_bag": {"reto", "parede_retal", "canal_anal", "colon", "intestino_delgado"},
@@ -2002,7 +2032,9 @@ class Sessao:
                     continue
                 s_ = int((m & m2).sum())
                 if s_ > 0.02 * min(n, int(m2.sum())) and s_ >= 20:
-                    r["atencao"].append(f"sobrepõe {IA.ORGAOS[o2][0]} ({100.0 * s_ / n:.0f}% do volume)")
+                    t = f"sobrepõe {IA.ORGAOS[o2][0]} ({100.0 * s_ / n:.0f}% do volume)"
+                    if t not in r["atencao"]:
+                        r["atencao"].append(t)
         out = []
         for r in rel:
             nome_ia = r["estrutura"] + R.SUFIXO
@@ -2020,10 +2052,10 @@ class Sessao:
                         "atencao": r["atencao"],
                         "situacao": "corrigida" if corrigida else ("atencao" if r["atencao"] else "ok")})
         feitas = [r["corrigida"] for r in out if r["corrigida"]]
-        self._registrar("Revisão automática dos delineamentos: " + (
+        self._registrar("Revisão automática dos delineamentos (" + ("IA" if info["revisao_por"] == "ia" else "regras") + "): " + (
             "estruturas corrigidas criadas — " + ", ".join(feitas) if feitas else "nenhuma correção necessária") +
             (" · conferir: " + ", ".join(r["estrutura"] for r in out if r["atencao"]) if any(r["atencao"] for r in out) else ""))
-        return out
+        return out, info
 
     def desfazer_contorno(self) -> dict:
         if not self.desfazer_pilha:

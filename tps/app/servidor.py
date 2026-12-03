@@ -206,10 +206,10 @@ def claude_configurar(d: dict = Body(...), u: dict = Depends(usuario)):
         if d.get("apagar_chave"):
             r = C.apagar_chave()
         else:
-            r = C.salvar_config(d.get("chave"), d.get("modelo"), d.get("ativo"))
+            r = C.salvar_config(d.get("chave"), d.get("modelo"), d.get("ativo"), d.get("revisao_imagens"))
     except ValueError as e:
         raise ErroUsuario(str(e)) from e
-    auditar(u, "claude_configurado", None, modelo=r["modelo"], ativo=r["ativo"], chave_apagada=bool(d.get("apagar_chave")))
+    auditar(u, "claude_configurado", None, modelo=r["modelo"], ativo=r["ativo"], revisao_imagens=r["revisao_imagens"], chave_apagada=bool(d.get("apagar_chave")))
     return r
 
 
@@ -1063,7 +1063,7 @@ def contorno(sid: str, acao: str, d: dict = Body(...), u: dict = Depends(usuario
             z = d.get("reto_zmax_mm")
             try:
                 r = s.segmentar_ia(list(d.get("orgaos") or []), float(z) if z not in (None, "") else None,
-                                   float(d.get("suavizar_mm", 2.0) or 0.0), bool(d.get("revisar", True)))
+                                   float(d.get("suavizar_mm", 2.0) or 0.0), d.get("revisar", True))
             except MemoryError as e:
                 raise ErroUsuario("Memória insuficiente no contorno por IA: feche outros programas e peça menos órgãos "
                                   "por vez") from e

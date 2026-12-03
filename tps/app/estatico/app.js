@@ -347,14 +347,14 @@ function ligar() {
     let r;
     try {
       r = await api("POST", `/api/${E.sid}/contorno/ia`, { orgaos, reto_zmax_mm: zr === "" ? null : +zr.replace(",", "."),
-        suavizar_mm: +$("#ia-suave").value, revisar: $("#ia-revisar").checked }, "Segmentando com IA (1–5 min por grupo na CPU)…");
+        suavizar_mm: +$("#ia-suave").value, revisar: $("#ia-revisar").value === "nao" ? false : $("#ia-revisar").value }, "Segmentando com IA (1–5 min por grupo na CPU)…");
     } finally { clearInterval(tp); }
     atualizar(r);
     const c = r.contorno;
     aviso("Criado: " + c.criadas.join(", ") + (c.nao_encontrados.length ? ` · não encontrado: ${c.nao_encontrados.join(", ")}` : "") +
       (c.reto_limite_superior_mm != null ? ` · reto até z = ${c.reto_limite_superior_mm} mm (junção retossigmoide)` : "") + " — revise", true);
     if (c.reto_limite_superior_mm != null) $("#ia-reto-z").placeholder = `auto (${c.reto_limite_superior_mm})`;
-    if (c.revisao) janelaRevisao(c.revisao);
+    if (c.revisao) janelaRevisao(c.revisao, c);
   });
   $("#b-pp").onclick = () => tentar(async () => {
     const nome = $("#k-est").value;
@@ -1774,13 +1774,14 @@ async function verAuditoria() {
 // ------------------------------------------------------------------ ferramentas de contorno (corte axial)
 E.k = { traco: null, poli: [], mouse: null };
 function contornoAtivo() { return E.sid && $("#k-ativo").checked && $("#k-est").value; }
-function janelaRevisao(rev) {
-  const esc = (t) => String(t).replace(/[&<>]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[ch]));
+function janelaRevisao(rev, c = {}) {
   const sit = { ok: "✔ sem ajuste", corrigida: "✎ corrigida", atencao: "⚠ conferir" };
   const linhas = rev.map(r => `<tr class="rev-${r.situacao}"><td>${esc(r.estrutura)}</td><td>${sit[r.situacao]}${r.corrigida && r.atencao.length ? " · ⚠" : ""}</td>
     <td>${r.corrigida ? `<b>${esc(r.corrigida)}</b>: ${r.corrigidos.map(esc).join("; ")}` : ""}${r.corrigida && r.atencao.length ? "<br>" : ""}${r.atencao.length ? "Conferir: " + r.atencao.map(esc).join("; ") : ""}</td></tr>`).join("");
   const n = rev.filter(r => r.corrigida).length;
-  modal("Revisão automática dos delineamentos", `<p class="pequeno-txt">${n ? `${n} estrutura(s) precisaram de ajuste: a versão corrigida foi criada com <b>_IA</b> no fim do nome e a original ficou como estava. Compare as duas e apague a que não for usar.` : "Nenhuma estrutura precisou de ajuste automático."} A revisão segue regras fixas e não substitui a conferência de quem aprova.</p>
+  const quem = c.revisao_por === "ia" ? `Revisão feita pela <b>IA olhando as imagens</b> (${esc(c.revisao_modelo || "")}); cada correção foi aplicada numa cópia e conferida por ela antes de virar estrutura.`
+    : `Revisão feita por <b>regras fixas</b>${c.revisao_aviso ? ` — <span class="avisotxt">${esc(c.revisao_aviso)}</span>` : ""}.`;
+  modal("Revisão automática dos delineamentos", `<p class="pequeno-txt">${quem}</p><p class="pequeno-txt">${n ? `${n} estrutura(s) precisaram de ajuste: a versão corrigida foi criada com <b>_IA</b> no fim do nome e a original ficou como estava. Compare as duas e apague a que não for usar.` : "Nenhuma estrutura precisou de ajuste automático."} A revisão não substitui a conferência de quem aprova.</p>
     <table class="tabela rev-tab"><thead><tr><th>Estrutura</th><th>Resultado</th><th>O que foi visto</th></tr></thead><tbody>${linhas}</tbody></table>`, { cancelar: false });
 }
 function ferramentaK() {
@@ -2467,13 +2468,18 @@ async function janelaClaude() {
     <p class="pequeno-txt">O assistente de objetivos e o copiloto usam um serviço de IA pela internet. Sai da clínica só um
     <b>resumo anônimo</b> calculado pelo TPS — nomes, volumes, distâncias e sobreposições das estruturas, a prescrição,
     a dose por estrutura se houver, e a descrição digitada (o nome e o ID do paciente são apagados). Nunca a TC, as
-    imagens ou os contornos. Cada consulta fica registrada na pasta <code>ia</code> dos dados (o que foi enviado e
+    imagens ou os contornos (a exceção é a opção de revisão dos contornos, abaixo, se você ligar). Cada consulta fica registrada na pasta <code>ia</code> dos dados (o que foi enviado e
     o que voltou). A chave fica na pasta de dados do servidor e não volta para a tela.</p>
     <label>Chave da API do serviço de IA<input id="cl-chave" type="password" placeholder="sk-ant-…  (vazio = manter a atual)"></label>
     <div class="linha2">
       <label>Modelo<select id="cl-modelo">${Object.entries(e.modelos).map(([k, t]) => `<option value="${k}" ${k === e.modelo ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
       <label class="check"><input type="checkbox" id="cl-ativo" ${e.ativo || !e.configurado ? "checked" : ""}> usar a IA no assistente e no copiloto</label>
     </div>
+    <label class="check"><input type="checkbox" id="cl-imagens" ${e.revisao_imagens ? "checked" : ""}> revisão dos contornos pela IA: enviar recortes da TC</label>
+    <p class="pequeno-txt">Só para a <b>revisão dos delineamentos</b> depois da segmentação automática: com esta opção ligada, saem da clínica
+    <b>recortes da TC em volta de cada órgão, com o contorno desenhado</b>, e os nomes das estruturas — sem nome, ID ou qualquer
+    dado do cabeçalho. Desligada, a revisão é feita só por regras, no próprio computador. As imagens enviadas ficam guardadas
+    na pasta <code>ia</code> dos dados.</p>
     <label>Sua senha (físico/administrador)<input id="cl-senha" type="password"></label>
     <div class="botoes"><button id="b-cl-salvar" class="primario">Salvar</button><button id="b-cl-testar">Testar a conexão</button>
       <button id="b-cl-apagar" class="perigo">Apagar a chave</button></div>
@@ -2486,7 +2492,7 @@ async function janelaClaude() {
   mostrar();
   $("#b-cl-salvar").onclick = () => tentar(async () => {
     e = await api("POST", "/api/claude", { chave: $("#cl-chave").value, modelo: $("#cl-modelo").value, ativo: $("#cl-ativo").checked,
-      senha: $("#cl-senha").value });
+      revisao_imagens: $("#cl-imagens").checked, senha: $("#cl-senha").value });
     $("#cl-chave").value = ""; mostrar(); aviso("Assistente de IA configurado", true);
   });
   $("#b-cl-testar").onclick = () => tentar(async () => {
