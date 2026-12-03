@@ -216,7 +216,7 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
                     y: np.ndarray, passo_mm: tuple, lado: str, z_cresce: bool = True, x_meio: float | None = None, medial_mm: float = 25.0,
                     posterior_mm: float = 15.0, costela_mm: float = 18.0, hu_osso: float = 150.0,
                     musculo_mm: float = 4.0, alcance_mm: float = 12.0, topo_frac: float = 0.5,
-                    peitoral_mm: float = 25.0, hu_musculo: float = -10.0) -> np.ndarray:
+                    pele_mm: float = 8.0, hu_musculo: float = -10.0, fundo_mm: float = 5.0) -> np.ndarray:
     """Mama como se desenha no planejamento: todo o tecido entre a pele e a parede torácica. SRS-CON-046.
 
     A rede marca a glândula; quem contorna leva da pele até a face externa das costelas, da borda do esterno até a
@@ -280,29 +280,42 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
     perto[k0:k1 + 1, j0:j1, i0:i1] = ndimage.distance_transform_edt(~mama_ia[k0:k1 + 1, j0:j1, i0:i1],
                                                                     sampling=(dz, dy, dx)) <= alcance_mm
     for k in ks:
-        no_corte = np.zeros_like(perto[k])                 # e a até 2 × alcance da mama da rede no próprio corte
-        no_corte[j0:j1, i0:i1] = ndimage.distance_transform_edt(~mama_ia[k, j0:j1, i0:i1],
-                                                                sampling=(dy, dx)) <= 2 * alcance_mm
-        out[k] = corpo[k] & ~cxs[int(k)] & frente & lado_ok[None, :] & perto[k] & no_corte
-        if peitoral_mm > 0 and out[k].any():               # músculo encostado na parede (peitoral, serrátil) fica fora
-            junto = ndimage.binary_dilation(cxs[int(k)], structure=_disco(peitoral_mm, dy, dx))
-            mus = ndimage.binary_opening((hu[k] > hu_musculo) & out[k] & junto, structure=_disco(1.5, dy, dx))
-            lab, n = ndimage.label(mus)
-            if n:
-                toca = np.unique(lab[ndimage.binary_dilation(cxs[int(k)], structure=_disco(8.0, dy, dx)) & mus])
-                out[k] &= ~np.isin(lab, toca[toca > 0])
+        dist = np.full(perto[k].shape, np.inf)             # distância, no corte, à mama da rede
+        dist[j0:j1, i0:i1] = ndimage.distance_transform_edt(~mama_ia[k, j0:j1, i0:i1], sampling=(dy, dx))
+        limite = corpo[k] & ~cxs[int(k)] & frente & lado_ok[None, :]
+        # além do que a rede marcou, só entra: tudo até a pele (a `pele_mm` da superfície, perto da mama da rede) e,
+        # em direção à parede, só gordura — colada na mama da rede (`fundo_mm`) ou nas reentrâncias dela (casco
+        # convexo). O músculo e a gordura axilar que a rede deixou de fora continuam fora.
+        raso = ndimage.distance_transform_edt(corpo[k], sampling=(dy, dx)) <= pele_mm
+        gord = hu[k] < hu_musculo
+        out[k] = limite & (mama_ia[k] | (raso & perto[k] & (dist <= 2 * alcance_mm))
+                           | (gord & ((dist <= fundo_mm) | _casco(mama_ia[k]))))
     lab, n = ndimage.label(out[k0:k1 + 1])
     if n > 1:                                              # só o que está ligado à mama da rede
         ids = np.unique(lab[mama_ia[k0:k1 + 1]])
         out[k0:k1 + 1] = np.isin(lab, ids[ids > 0])
     d5, d3 = _disco(5.0, dy, dx), _disco(3.0, dy, dx)
     r5 = d5.shape[0] // 2 + 1
-    for k in range(k0, k1 + 1):                            # borda lisa: fecha as reentrâncias e tira as pontas
-        if not out[k].any():
-            continue
-        f = ndimage.binary_closing(np.pad(out[k], r5), structure=d3)[r5:-r5, r5:-r5] & corpo[k]
-        a = ndimage.binary_opening(f, structure=d5)
-        out[k] = _maior(ndimage.binary_fill_holes(a if a.any() else f))
+
+    def alisar():
+        for k in range(k0, k1 + 1):                        # borda lisa: fecha as reentrâncias e tira as pontas
+            if not out[k].any():
+                continue
+            f = ndimage.binary_closing(np.pad(out[k], r5), structure=d5)[r5:-r5, r5:-r5] & corpo[k]
+            if k in cxs:
+                f &= ~cxs[k]
+            f &= frente & lado_ok[None, :]
+            a = ndimage.binary_opening(f, structure=d5)
+            out[k] = _maior(ndimage.binary_fill_holes(a if a.any() else f))
+
+    alisar()
+    if k1 - k0 >= 4:                                       # sem degraus entre cortes: maioria de 5 cortes vizinhos
+        rec = out[k0:k1 + 1].astype(np.uint8)
+        ext = np.pad(rec, ((2, 2), (0, 0), (0, 0)), mode="edge")
+        soma = ext[:-4] + ext[1:-3] + ext[2:-2] + ext[3:-1] + ext[4:]
+        out[k0:k1 + 1] = soma >= 3
+        out[k0:k1 + 1] &= (frente & lado_ok[None, :])[None]
+        alisar()
     return out
 
 

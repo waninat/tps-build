@@ -174,3 +174,8 @@ Classes de apoio (`segmentacao.APOIO`) entram no pedido sem virar estrutura. O "
 `MAX_CLASSES = 8` (a memória cresce com o número de classes) e a saída do segmentador vai para arquivo: se o
 processo principal for encerrado pelo sistema (falta de memória), o TPS avisa na hora em vez de esperar o tempo
 máximo com os processos filhos pendurados.
+
+Mama, segunda passada: além do que a rede marcou só entra (a) tudo até a pele e (b), em direção à parede, só
+gordura colada na mama da rede (5 mm) ou nas reentrâncias dela — peitoral e gordura axilar ficam fora; os cortes
+planos (linha axilar, linha média) são reaplicados depois do alisamento; maioria de 5 cortes em z tira os degraus
+no sagital. Dice 0,945; volume 1495 cc contra 1490 cc do contorno manual.
