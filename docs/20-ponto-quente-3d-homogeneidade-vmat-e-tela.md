@@ -222,3 +222,7 @@ contornado); traqueia da rede 0,73 / 0,81. **Traqueia** passou a ter acabamento 
 + 2 mm de parede e corte na carina (onde a luz vira duas peças ou dobra de largura) — 0,87 / 0,90.
 Mama: limite posterior na ponta inferior recua conforme a área da rede cai abaixo de 65% da maior (até 16 mm);
 limite medial a 34 mm da linha média. Dice 0,977.
+
+VMAT de mama, mais uma rodada: tempo de entrega pedido 300 → 380 s (entregue: 346 s, 1779 UM). No caso de teste:
+V95 96,4 → 96,7%; D98 94,1 → 94,4%; D2 106,5 → 106,0%; V107 1,4 → 0,9%; pulmão ipsilateral V8Gy 14,5 → 13,9% e
+média 4,15 → 4,02 Gy; coração 1,00 → 0,83 Gy; mama contralateral 1,09 → 1,16 Gy. Adotado (`mama_tempo_entrega_s`).

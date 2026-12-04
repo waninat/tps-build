@@ -1049,10 +1049,10 @@ def _fazer_plano(s, gr: dict, sit: str, tec: str, pc: dict, rotulo: str | None =
         op["heterogeneidade_pct"] = float(pc.get("heterogeneidade_pct", 7.5))
         if sit == "mama":
             # mama: poupar pulmão/coração com arcos parciais pede fluência muito modulada — com 230 s ela não cabe
-            # (alvo frio perto do pulmão); 300 s, faixa do alvo mais forte e auto-flash (o alvo chega à pele)
+            # (alvo frio perto do pulmão); 380 s, faixa do alvo mais forte e auto-flash (o alvo chega à pele)
             # testado e NÃO adotado: heterogeneidade de 4%, faixa 60 e 10 varreduras — D2 106,5 → 105,4%, mas o
             # pulmão ipsilateral subiu de 14,5% para 16,1% (limite obrigatório de 15%) e o Dmax de 112 para 114%
-            op.update(tempo_entrega_s=float(pc.get("mama_tempo_entrega_s", 300.0)), peso_faixa=float(pc.get("mama_peso_faixa", 30.0)),
+            op.update(tempo_entrega_s=float(pc.get("mama_tempo_entrega_s", 380.0)), peso_faixa=float(pc.get("mama_peso_faixa", 30.0)),
                       flash_mm=12.0)
         if tentativa and "ponto quente" in corr and sit != "mama":    # a mama já sai com 2 passadas do arco parcial
             op["qualidade"] = "alta"
