@@ -386,7 +386,8 @@ function ligar() {
   $("#b-fantoma").onclick = () => tentar(async () => abrirCaso(await api("POST", "/api/caso/fantoma", {
     tipo: $("#f-tipo").value, largura: +$("#f-larg").value * 10, espessura: +$("#f-esp").value * 10,
     comprimento: +$("#f-comp").value * 10, paciente_id: $("#f-id").value, paciente_nome: $("#f-nome").value }, "Criando fantoma…")));
-  $("#b-abrir").onclick = () => tentar(async () => abrirCaso(await api("POST", "/api/caso/abrir", { arquivo: $("#planos-salvos").value }, "Abrindo plano…")));
+  $("#b-wf-pacientes").onclick = () => tentar(janelaPacientes);
+  $("#b-wf-atualizar").onclick = () => tentar(desenharWorkflow);
   $("#maquina").onchange = () => tentar(async () => { if (E.sid) atualizar(await api("POST", `/api/${E.sid}/maquina`, { id: $("#maquina").value })); });
   $("#p-metodo").onchange = mostrarPonto; mostrarPonto();
   $("#b-plano").onclick = () => tentar(janelaCriarPlano);
@@ -525,7 +526,7 @@ function ligar() {
     const cv = $(`#v-${v} canvas`);
     cv.addEventListener("wheel", (ev) => {
       ev.preventDefault();
-      if (ev.ctrlKey || ev.metaKey) zoomVista(v, ev.deltaY > 0 ? 1 / 1.15 : 1.15, ev); else mudarCorte(v, ev.deltaY > 0 ? 1 : -1);
+      if (ev.ctrlKey || ev.metaKey) zoomVista(v, ev.deltaY > 0 ? 1 / 1.15 : 1.15, ev); else mudarCorte(v, ev.deltaY > 0 ? -1 : 1);   // roda para cima: sobe
     }, { passive: false });
     cv.addEventListener("click", (ev) => {
       if (E.semClique) { E.semClique = false; return; }
@@ -551,8 +552,8 @@ function ligar() {
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && E.bevDes.pts.length) { E.bevDes = { pts: [], mouse: null, livre: false }; desenharBev(); }
     if (ev.target.tagName === "INPUT" || ev.target.tagName === "SELECT" || ev.target.tagName === "TEXTAREA") return;
-    if (ev.key === "ArrowUp" || ev.key === "PageUp") mudarCorte("axial", -1);
-    if (ev.key === "ArrowDown" || ev.key === "PageDown") mudarCorte("axial", 1);
+    if (ev.key === "ArrowUp" || ev.key === "PageUp") mudarCorte("axial", 1);       // como a roda: para cima, sobe
+    if (ev.key === "ArrowDown" || ev.key === "PageDown") mudarCorte("axial", -1);
   });
 }
 
@@ -752,6 +753,8 @@ async function criarPlano() {
 
 function atualizar(r) {
   E.resumo = r;
+  { const k = [E.sid, r.plano && r.plano.rotulo, r.plano && r.plano.estado, ((r.planos || {}).planos || []).length].join("|");
+    if (k !== E.wfChave) { E.wfChave = k; setTimeout(() => desenharWorkflow().catch(() => {}), 0); } }
   mostrarAprovEst(r);
   const p = r.plano;
   $("#caso-nome").textContent = r.nome ? `${r.nome} ${r.paciente && r.paciente.id ? "(" + r.paciente.id + ")" : ""}` : "Caso";
@@ -784,7 +787,7 @@ function atualizar(r) {
     const d = dens[e.nome], dv = d == null ? "" : (typeof d === "object" ? d.valor : d), dm = d && typeof d === "object" ? d.modo : "forcar";
     const trav = aprovEst.has(e.nome);
     return `<li><input type="checkbox" data-est="${esc(e.nome)}" ${E.ocultas.has(e.nome) ? "" : "checked"}>
-    <span class="cor ${(E.estVisPor || {})[e.nome] ? "com-visual" : ""}" data-vis-est="${esc(e.nome)}" title="visual desta estrutura: contorno ou sólida e transparência, nos cortes e no BEV separadamente" style="background:rgb(${e.cor})"></span><span class="est-nome" title="${esc(e.nome)}">${esc(e.nome)}</span>${trav ? `<span title="aprovada: desaprove para alterar ou apagar">🔒</span>` : ""}<span class="vol">${e.volume_cc} cc</span>
+    <span class="cor ${(E.estVisPor || {})[e.nome] ? "com-visual" : ""}" data-vis-est="${esc(e.nome)}" title="nome, cor e visual desta estrutura (contorno ou sólida e transparência, nos cortes e no BEV)" style="background:rgb(${e.cor})"></span><span class="est-nome" data-vis-est="${esc(e.nome)}" title="${esc(e.nome)} — clique para renomear, trocar a cor ou o visual">${esc(e.nome)}</span>${trav ? `<span title="aprovada: desaprove para alterar ou apagar">🔒</span>` : ""}<span class="vol">${e.volume_cc} cc</span>
     <button class="pequeno" data-centro-est="${esc(e.nome)}" title="ir para o centro de ${esc(e.nome)} nas 3 vistas">⌖</button>
     <button class="pequeno" data-info-est="${esc(e.nome)}" title="HU e densidade médias, volume e extensão">ⓘ</button>
     <button class="pequeno rem-est" data-rem-est="${esc(e.nome)}" ${trav ? "disabled" : ""} title="${trav ? "aprovada: desaprove as estruturas para apagar" : "apagar a estrutura " + esc(e.nome)}">🗑</button>
@@ -810,7 +813,14 @@ function atualizar(r) {
     if (!confirm(`Apagar a estrutura ${b.dataset.remEst}? (sai também do RTSTRUCT exportado)`)) return;
     atualizar(await api("DELETE", `/api/${E.sid}/estrutura/${encodeURIComponent(b.dataset.remEst)}`));
   }));
-  $$("[data-est]").forEach(c => c.onchange = () => { c.checked ? E.ocultas.delete(c.dataset.est) : E.ocultas.add(c.dataset.est); desenharTudo(); desenharDvh(); });
+  const marcarTodas = () => { const t = $("#est-todas"), n = r.estruturas.length, o = r.estruturas.filter(e => E.ocultas.has(e.nome)).length;
+    t.checked = n > 0 && o === 0; t.indeterminate = o > 0 && o < n; };
+  $$("[data-est]").forEach(c => c.onchange = () => { c.checked ? E.ocultas.delete(c.dataset.est) : E.ocultas.add(c.dataset.est); marcarTodas(); desenharTudo(); desenharDvh(); });
+  $("#est-todas").onchange = (ev) => {
+    r.estruturas.forEach(e => ev.target.checked ? E.ocultas.delete(e.nome) : E.ocultas.add(e.nome));
+    $$("[data-est]").forEach(c => c.checked = ev.target.checked); marcarTodas(); desenharTudo(); desenharDvh();
+  };
+  marcarTodas();
   $("#iso-txt").textContent = r.isocentro ? r.isocentro.map(v => v.toFixed(1)).join(", ") : "—";
   { const atual = $("#iso-est").value; $("#iso-est").innerHTML = alvos.filter(n => !/^(body|external|corpo|externo)$/i.test(n)).map(n => `<option>${esc(n)}</option>`).join("");
     if (alvos.includes(atual)) $("#iso-est").value = atual; }
@@ -1819,11 +1829,74 @@ async function doseCruz() {
   } catch (e) { el.textContent = pos; }
 }
 
-async function listarPlanos() {
-  try {
-    const ps = await api("GET", "/api/planos");
-    $("#planos-salvos").innerHTML = ps.map(p => `<option value="${p.arquivo}" data-chave="${p.chave}">${p.paciente_id} · ${p.rotulo} · ${p.estado} · ${p.atualizado.slice(0, 16).replace("T", " ")}</option>`).join("");
-  } catch (e) { /* sem planos */ }
+async function listarPlanos() { return desenharWorkflow(); }
+
+async function desenharWorkflow() {
+  // Aba Workflow: as imagens e os planos do paciente que está aberto (não a lista de planos de todo mundo).
+  const el = $("#wf"); if (!el) return;
+  const r = E.resumo, pac = r && r.paciente;
+  if (!E.sid || !pac || (!pac.id && !pac.nome)) { el.innerHTML = `<p class="pequeno-txt">Abra um paciente para ver as imagens e os planos dele.</p>`; return; }
+  let todos = [], salvos = [];
+  try { [todos, salvos] = await Promise.all([api("GET", "/api/pacientes"), api("GET", "/api/planos")]); } catch (e) { return; }
+  const p = todos.find(x => (pac.id && x.id === pac.id) || (!pac.id && x.nome === pac.nome)) || { tcs: [], planos_salvos: [] };
+  const dtc = (d) => /^\d{8}$/.test(d || "") ? d.slice(6) + "/" + d.slice(4, 6) + "/" + d.slice(0, 4) : (d || "data desconhecida");
+  const data = (t) => esc(String(t || "").replace("T", " ").slice(0, 16));
+  const chave = (arq) => (salvos.find(x => x.arquivo === arq) || {}).chave;
+  const rotAtual = r.plano && r.plano.rotulo, daSessao = ((r.planos || {}).planos || []);
+  const imgs = p.tcs.map(t => `<div class="wf-item"><span class="wf-mod">TC</span><button class="pequeno" data-wf-caso="${esc(t.caso)}" title="abre a imagem com as estruturas mais recentes, sem plano">${esc(dtc(t.data_tc))}</button>
+      <span class="pequeno-txt">${t.cortes ? t.cortes + " cortes · " : ""}${esc(t.estado || "")}${t.estruturas_aprovadas ? " · estruturas aprovadas" : ""}</span></div>`).join("")
+    + (r.secundaria ? `<div class="wf-item"><span class="wf-mod">${esc(r.secundaria.modalidade || "2ª")}</span><span>imagem secundária (fusão) carregada</span></div>` : "");
+  const sess = daSessao.map(x => `<div class="wf-item${x.rotulo === rotAtual ? " atual" : ""}"><span class="wf-mod">plano</span>
+      <button class="pequeno" data-wf-trocar="${esc(x.rotulo)}" ${x.rotulo === rotAtual ? "disabled" : ""}>${esc(x.rotulo)}</button>
+      <span class="pequeno-txt">${esc(x.tecnica || "")} · ${esc(x.estado || "")}${x.rotulo === rotAtual ? " · aberto" : " · nesta sessão"}</span></div>`).join("");
+  const nomesSess = new Set(daSessao.map(x => x.rotulo));
+  const autos = p.tcs.flatMap(t => t.planos.filter(x => !nomesSess.has(x.rotulo)).map(x => `<div class="wf-item"><span class="wf-mod">plano</span>
+      <button class="pequeno" data-wf-auto="${esc(t.caso)}" data-plano="${esc(x.rotulo)}" ${x.arquivo ? "" : "disabled"}>${esc(x.rotulo)}</button>
+      <span class="pequeno-txt">automático · ${esc(x.tecnica || "")} · ${esc(x.estado || "")} · TC de ${esc(dtc(t.data_tc))}</span></div>`)).join("");
+  const guard = p.planos_salvos.filter(x => !nomesSess.has(x.rotulo)).map(x => `<div class="wf-item"><span class="wf-mod">plano</span>
+      <button class="pequeno" data-wf-salvo="${esc(x.arquivo)}">${esc(x.rotulo)}</button>
+      <span class="pequeno-txt">${esc(x.estado || "")} · salvo em ${data(x.atualizado)}</span>
+      ${chave(x.arquivo) ? `<button class="pequeno perigo" data-wf-apagar="${esc(chave(x.arquivo))}" data-rot="${esc(x.rotulo)}" title="apaga este plano salvo (vai para a lixeira; pede a senha)">🗑</button>` : ""}</div>`).join("");
+  el.innerHTML = `<div class="wf-pac"><b>${esc(pac.nome || "(sem nome)")}</b> <span class="pequeno-txt">ID ${esc(pac.id || "—")}</span></div>
+    <h4>Imagens</h4>${imgs || '<p class="pequeno-txt">esta imagem não está na lista de casos (aberta direto da pasta)</p>'}
+    <p class="pequeno-txt">RM e PET aparecem aqui quando carregadas como imagem secundária (fusão).</p>
+    <h4>Planos</h4>${(sess + autos + guard) || '<p class="pequeno-txt">nenhum plano ainda</p>'}`;
+  $$("#wf [data-wf-caso]").forEach(b => b.onclick = () => tentar(async () => abrirCaso(await api("POST", `/api/casos/${encodeURIComponent(b.dataset.wfCaso)}/abrir`, { voxel_mm: voxelPadrao() }, "Abrindo a TC…"))));
+  $$("#wf [data-wf-auto]").forEach(b => b.onclick = () => tentar(async () => abrirCaso(await api("POST", `/api/casos/${encodeURIComponent(b.dataset.wfAuto)}/abrir`, { plano: b.dataset.plano }, "Abrindo o plano…"))));
+  $$("#wf [data-wf-salvo]").forEach(b => b.onclick = () => tentar(async () => abrirCaso(await api("POST", "/api/caso/abrir", { arquivo: b.dataset.wfSalvo }, "Abrindo o plano…"))));
+  $$("#wf [data-wf-trocar]").forEach(b => b.onclick = () => { $("#plano-sel").value = b.dataset.wfTrocar; $("#plano-sel").onchange(); });
+  $$("#wf [data-wf-apagar]").forEach(b => b.onclick = () => tentar(async () => {
+    const v = await modal("Apagar plano salvo", `<p>${esc(b.dataset.rot)}</p><p class="pequeno-txt">O arquivo vai para a lixeira da pasta de dados (recuperável) e sai da lista. Planos aprovados não são apagados.</p>
+      <label>Senha<input name="senha" type="password"></label>`, { ok: "Apagar" });
+    if (!v) return;
+    await api("POST", "/api/planos/apagar", { chave: b.dataset.wfApagar, senha: v.senha }, "Apagando…");
+    await desenharWorkflow(); aviso("Plano apagado (arquivo na lixeira)", true);
+  }));
+}
+
+function abasArrastaveis(seletorCaixa, seletorAba, chave) {
+  // Arrastar uma aba para mudar a ordem (ex.: Prescrição primeiro). A ordem fica guardada neste computador.
+  const caixa = $(seletorCaixa); if (!caixa) return;
+  const id = (b) => b.dataset.abae || b.dataset.aba || b.dataset.doca || b.dataset.abad;
+  const abas = () => Array.from(caixa.querySelectorAll(seletorAba));
+  const ordem = lerGuardado(chave);
+  if (Array.isArray(ordem)) {
+    const marco = Array.from(caixa.children).find(c => !c.matches(seletorAba));       // o que não é aba fica depois delas
+    abas().sort((a, b) => { const ia = ordem.indexOf(id(a)), ib = ordem.indexOf(id(b)); return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib); })
+      .forEach(b => caixa.insertBefore(b, marco || null));
+  }
+  let pego = null;
+  abas().forEach(b => {
+    b.draggable = true;
+    b.addEventListener("dragstart", (ev) => { pego = b; b.classList.add("aba-arrastando"); ev.dataTransfer.effectAllowed = "move"; try { ev.dataTransfer.setData("text/plain", id(b)); } catch (e) { /* ok */ } });
+    b.addEventListener("dragend", () => { b.classList.remove("aba-arrastando"); abas().forEach(x => x.classList.remove("aba-alvo")); pego = null; guardar(chave, abas().map(id)); });
+    b.addEventListener("dragover", (ev) => { if (!pego || pego === b || pego.parentNode !== caixa) return; ev.preventDefault(); ev.dataTransfer.dropEffect = "move";
+      abas().forEach(x => x.classList.toggle("aba-alvo", x === b)); });
+    b.addEventListener("drop", (ev) => { if (!pego || pego === b || pego.parentNode !== caixa) return; ev.preventDefault();
+      const r = b.getBoundingClientRect(), vertical = r.height > r.width * 1.2 && caixa.classList.contains("vertical");
+      const depois = vertical ? ev.clientY > r.top + r.height / 2 : ev.clientX > r.left + r.width / 2;
+      caixa.insertBefore(pego, depois ? b.nextSibling : b); });
+  });
 }
 
 async function verAuditoria() {
@@ -1981,7 +2054,15 @@ async function visualEstrutura(nome) {
       <label>Desenho<select data-vis="${k}:modo"><option value="" ${!v.modo ? "selected" : ""}>geral (da barra)</option>
         <option value="contorno" ${v.modo === "contorno" ? "selected" : ""}>contorno</option><option value="solido" ${v.modo === "solido" ? "selected" : ""}>sólido</option></select></label>
       <label>Transparência <span data-vis-t="${k}">${v.transp}%</span><input type="range" min="0" max="95" step="5" value="${v.transp}" data-vis="${k}:transp"></label></div></fieldset>`; };
-  const pr = modal(`Visual de ${nome}`, bloco("corte", "Cortes (axial, coronal, sagital)") + bloco("bev", "BEV") +
+  const est = (E.resumo.estruturas || []).find(e => e.nome === nome) || { cor: "128,128,128" };
+  const trav = ((E.resumo.estruturas_aprovadas && E.resumo.estruturas_aprovadas.nomes) || []).includes(nome);
+  const hex = "#" + String(est.cor).split(",").map(v => (+v).toString(16).padStart(2, "0")).join("");
+  const ident = `<fieldset class="vis-est"><legend>Nome e cor</legend><div class="linha2">
+      <label>Nome<input id="ve-nome" maxlength="64" value="${esc(nome)}" ${trav ? "disabled" : ""}></label>
+      <label>Cor<input id="ve-cor" type="color" value="${hex}" ${trav ? "disabled" : ""}></label></div>
+      ${trav ? `<p class="pequeno-txt">🔒 Estrutura aprovada: desaprove as estruturas para renomear ou trocar a cor.</p>`
+        : `<div class="botoes"><button id="ve-aplicar" class="pequeno primario">Aplicar nome e cor</button><span id="ve-msg" class="pequeno-txt"></span></div>`}</fieldset>`;
+  const pr = modal(`Estrutura ${nome}`, ident + bloco("corte", "Cortes (axial, coronal, sagital)") + bloco("bev", "BEV") +
     `<p class="pequeno-txt">Vale só para esta estrutura e fica guardado neste computador. "geral" segue o seletor Estr. da barra.</p>`, { ok: "Fechar", cancelar: false });
   $$("#modal-corpo [data-vis]").forEach(c => c.oninput = c.onchange = () => {
     const [k, campo] = c.dataset.vis.split(":");
@@ -1990,8 +2071,25 @@ async function visualEstrutura(nome) {
     if (!v.modo) delete pe[k];
     guardar("tps_est_vis_por", E.estVisPor); desenharTudo();
   });
+  let atual = nome;
+  if ($("#ve-aplicar")) $("#ve-aplicar").onclick = async () => {
+    const novo = $("#ve-nome").value.trim();
+    try {
+      const r2 = await api("POST", `/api/${E.sid}/estrutura/${encodeURIComponent(atual)}/editar`, { nome: novo, cor: $("#ve-cor").value });
+      if (novo && novo !== atual) {                       // o que está guardado pelo nome acompanha
+        if (E.estVisPor[atual]) { E.estVisPor[novo] = E.estVisPor[atual]; delete E.estVisPor[atual]; guardar("tps_est_vis_por", E.estVisPor); }
+        if (E.ocultas.has(atual)) { E.ocultas.delete(atual); E.ocultas.add(novo); }
+        (E.objetivos || []).forEach(o => { if (o.estrutura === atual) o.estrutura = novo; });
+        for (const k of Object.keys(E.oarCfg || {})) if (k === atual) { E.oarCfg[novo] = E.oarCfg[atual]; delete E.oarCfg[atual]; }
+        atual = novo; $("#modal-titulo").textContent = `Estrutura ${novo}`;
+      }
+      E.imgs = {}; atualizar(r2); if (typeof listarObjetivos === "function") listarObjetivos(); desenharTudo();
+      $("#ve-msg").textContent = "aplicado";
+    } catch (e) { $("#ve-msg").textContent = e.message; }
+  };
   await pr;
-  if (!Object.keys(pe).length) { delete E.estVisPor[nome]; guardar("tps_est_vis_por", E.estVisPor); }
+  const pf = E.estVisPor[atual] || {};
+  if (!Object.keys(pf).length) { delete E.estVisPor[atual]; guardar("tps_est_vis_por", E.estVisPor); }
   atualizar(E.resumo);
 }
 function abaDoca(id) { const b = $(`.doca-aba[data-doca=${id}]`); if (b) b.click(); }
@@ -2014,6 +2112,8 @@ function ligarInterface() {
   $$(".aba-e").forEach(b => b.onclick = () => abaEsquerda(b.dataset.abae));
   $$(".aba-d").forEach(b => { if (!b.title) b.title = b.textContent.trim(); });
   abaEsquerda(lerGuardado("tps_aba_e") || "caso");
+  abasArrastaveis(".abas-esq", ".aba-e", "tps_ordem_abas_esq"); abasArrastaveis("#sec-caso .abas", ".aba", "tps_ordem_abas_caso");
+  abasArrastaveis(".doca-topo", ".doca-aba", "tps_ordem_abas_doca"); abasArrastaveis(".abas-dir", ".aba-d", "tps_ordem_abas_dir");
   $(".aba-d[data-abad=iso]").addEventListener("click", desenharPainelIso);
   // menus
   const fechar = () => $$(".menu").forEach(m => m.classList.remove("aberto"));
@@ -2030,7 +2130,6 @@ function ligarInterface() {
   $("#b-exportar-topo").onclick = () => gavetaAprov();
   $("#gaveta-aprov-x").onclick = () => gavetaAprov(false);
   $("#b-plano-apagar").onclick = () => tentar(apagarPlanoAtual);
-  $("#b-apagar-salvo").onclick = () => tentar(apagarPlanoSalvo);
   $("#b-ia-instalar").onclick = () => tentar(janelaIA);
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "F5") { ev.preventDefault(); if (!$("#b-calc").disabled) $("#b-calc").click(); }
@@ -2099,7 +2198,7 @@ async function acao(a) {
     case "aba": abaEsquerda(arg); break;
     case "aba-d": abaDireita(arg); break;
     case "abrir-plano": abaEsquerda("caso"); $(".aba[data-aba=abrir]").click(); await listarPlanos(); break;
-    case "apagar-salvos": abaEsquerda("caso"); $(".aba[data-aba=abrir]").click(); await listarPlanos();
+    case "apagar-salvos-antigo": abaEsquerda("caso"); $(".aba[data-aba=abrir]").click(); await listarPlanos();
       aviso("Escolha o plano na lista e clique em Apagar…", true); break;
     case "salvar": clicar("#b-salvar"); break;
     case "apagar-plano": await apagarPlanoAtual(); break;
@@ -2374,15 +2473,6 @@ async function apagarPlanoAtual() {
   E.campoSel = null; E.objetivos = [];
   atualizar(r); preencherPrescricao(r); await listarPlanos();
   aviso(`Plano ${p.rotulo} apagado (arquivo na lixeira)`, true);
-}
-async function apagarPlanoSalvo() {
-  const op = $("#planos-salvos").selectedOptions[0];
-  if (!op) throw new Error("Escolha o plano na lista");
-  const v = await modal("Apagar plano salvo", `<p>${esc(op.textContent)}</p><p class="pequeno-txt">O arquivo vai para a lixeira da
-    pasta de dados (recuperável) e sai da lista. Planos aprovados não são apagados.</p>
-    <label>Senha<input name="senha" type="password"></label>`, { ok: "Apagar" });
-  await api("POST", "/api/planos/apagar", { chave: op.dataset.chave, senha: v.senha }, "Apagando…");
-  await listarPlanos(); aviso("Plano apagado (arquivo na lixeira)", true);
 }
 
 // ---- contorno por IA: instalação e estado
@@ -2811,20 +2901,27 @@ async function planoAutomatico(tec) {
     return m && d ? { dose: +d[1].replace(",", ".") >= 100 ? +d[1] / 100 : +d[1].replace(",", "."), fx: +m[1] } : null; };
   const padrao = (rx && rx.estrutura_alvo) || (ests.find(e => /^PTV.*@/i.test(e.nome)) || ests.find(e => /^PTV/i.test(e.nome)) || ests[0] || {}).nome;
   const pn = noNome(padrao || "") || {};
+  const usados = new Set(((r.planos || {}).planos || []).map(p => p.rotulo).concat(r.plano ? [r.plano.rotulo] : []));
+  const nomeLivre = (b) => { let n = b.slice(0, 16); for (let k = 2; usados.has(n) && k < 99; k++) n = `${b.slice(0, 13)}_${k}`; return n; };
   const pr = modal(`Planejar ${tec} automático`, `<p class="pequeno-txt">${tec === "3D" ? "Aplica o modelo do sítio e faz até 3 tentativas (subcampos em todos os campos, proteção dos órgãos que passarem do limite)."
       : "Cria o arco, os objetivos do sítio e otimiza (método padrão), com até 3 tentativas."} Não depende da aprovação das estruturas. O plano entra nesta sessão como rascunho, com a dose, para você avaliar.</p>
     <label>Alvo<select name="alvo">${ests.map(e => `<option ${e.nome === padrao ? "selected" : ""}>${esc(e.nome)}</option>`).join("")}</select></label>
     <div class="linha2"><label>Dose total (Gy)<input name="dose" type="number" step="0.1" value="${(rx && rx.dose_total_gy) || pn.dose || 50}"></label>
       <label>Frações<input name="fx" type="number" step="1" value="${(rx && rx.fracoes) || pn.fx || 25}"></label></div>
+    <label>Nome do plano<input name="rotulo" maxlength="16" value="${esc(nomeLivre((padrao || "PLANO").slice(0, 13) + "_" + (tec === "3D" ? "3D" : "VM")))}"></label>
     <label>Sítio<select name="sitio"><option value="">automático (pelo nome do alvo e do exame)</option>
       ${["prostata", "reto", "pelve_ginecologica", "mama", "pulmao", "esofago", "encefalo", "cabeca_pescoco"].map(x => `<option>${x}</option>`).join("")}</select></label>`, { ok: "Planejar" });
+  let nomeMexido = false; $("#modal-corpo [name=rotulo]").oninput = () => { nomeMexido = true; };
+  $("#modal-corpo [name=alvo]").addEventListener("change", (ev) => { if (!nomeMexido) $("#modal-corpo [name=rotulo]").value = nomeLivre(ev.target.value.slice(0, 13) + "_" + (tec === "3D" ? "3D" : "VM")); });
   $("#modal-corpo [name=alvo]").onchange = (ev) => { const q = noNome(ev.target.value); if (q) { $("#modal-corpo [name=dose]").value = q.dose; $("#modal-corpo [name=fx]").value = q.fx; } };
   const v = await pr;
   if (!v) return;
   if (!(+v.dose > 0) || !(+v.fx > 0)) throw new Error("Informe a dose e as frações");
+  if (!v.rotulo.trim()) throw new Error("Dê um nome ao plano");
+  if (usados.has(v.rotulo.trim())) throw new Error(`Já existe um plano chamado ${v.rotulo.trim()}: escolha outro nome`);
   const t = acompanharProgresso();
   let res;
-  try { res = await api("POST", `/api/${E.sid}/plano_automatico`, { tecnica: tec, alvo: v.alvo, dose_total: +v.dose, fracoes: +v.fx, sitio: v.sitio || null },
+  try { res = await api("POST", `/api/${E.sid}/plano_automatico`, { tecnica: tec, alvo: v.alvo, dose_total: +v.dose, fracoes: +v.fx, sitio: v.sitio || null, rotulo: v.rotulo.trim() },
     `Plano ${tec} automático (pode levar vários minutos)…`); } finally { clearInterval(t); }
   E.campoSel = null; E.dvh = null; E.sobre = {};
   atualizar(res.resumo); preencherPrescricao(E.resumo); desenharTudo(); abaEsquerda("campos");

@@ -175,3 +175,24 @@ def test_templates_de_plano_criar_usar_apagar(cli):
     assert c.post(f"/api/{sid}/modelo_plano", json={"modelo": "arranjo_appa", "rotulo": "X"}).status_code == 400
     assert "arranjo_appa" in [m["id"] for m in _ok(c.post("/api/modelos_plano/restaurar", json={}))]
     assert c.delete("/api/modelos_plano/nao_existe").status_code == 400
+
+
+def test_renomear_e_trocar_cor_da_estrutura(cli):
+    """Nome e cor pela janela da estrutura; o nome novo vai para o plano; aprovada não muda. SRS-CON-061."""
+    c, sid, _ = cli
+    from tps.app.servidor import SESSOES
+    s = SESSOES[sid]
+    _ok(c.post(f"/api/{sid}/plano", json={"rotulo": "REN", "dose_total": 50, "fracoes": 25, "alvo": "PTV_fantoma"}))
+    r = _ok(c.post(f"/api/{sid}/estrutura/PTV_fantoma/editar", json={"nome": "PTV50", "cor": "#ff8000"}))
+    e = next(x for x in r["estruturas"] if x["nome"] == "PTV50")
+    assert list(e["cor"]) == [255, 128, 0] and not any(x["nome"] == "PTV_fantoma" for x in r["estruturas"])
+    assert r["plano"]["prescricao"]["estrutura_alvo"] == "PTV50"
+    outra = next(x["nome"] for x in r["estruturas"] if x["nome"] != "PTV50")
+    assert c.post(f"/api/{sid}/estrutura/PTV50/editar", json={"nome": outra}).status_code == 400       # nome em uso
+    assert c.post(f"/api/{sid}/estrutura/nao_existe/editar", json={"cor": "#000000"}).status_code == 400
+    s.estruturas_aprovadas = {"nomes": ["PTV50"], "por": "x", "quando": "agora"}
+    try:
+        assert c.post(f"/api/{sid}/estrutura/PTV50/editar", json={"nome": "X"}).status_code == 400
+    finally:
+        s.estruturas_aprovadas = None
+    _ok(c.post(f"/api/{sid}/estrutura/PTV50/editar", json={"nome": "PTV_fantoma"}))                    # volta

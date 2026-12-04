@@ -13,13 +13,12 @@
       <button data-acao="pacientes">Pacientes…</button>
       <button data-acao="aba:caso">Carregar nova TC (CT/RTSTRUCT)…</button>
       <button data-acao="fechar-paciente" data-precisa="caso">Fechar paciente</button>
-      <button data-acao="abrir-plano">Abrir plano salvo…</button>
+      <button data-acao="abrir-plano">Imagens e planos do paciente (Workflow)…</button>
       <button data-acao="casos">Casos recebidos e em andamento…</button>
       <button data-acao="tarefas">Tarefas em segundo plano…</button>
       <button data-acao="nova-janela">Nova janela (outro paciente)</button>
       <button data-acao="salvar" data-precisa="plano">Salvar <kbd>Ctrl+S</kbd></button>
       <hr><button data-acao="apagar-plano" data-precisa="plano">Apagar o plano atual…</button>
-      <button data-acao="apagar-salvos">Apagar planos salvos…</button>
       <hr><button data-acao="relatorio" data-precisa="plano">Relatório PDF</button>
       <button data-acao="rel-medico" data-precisa="dose">Relatório para o médico</button>
       <button data-acao="checkfilm" data-precisa="campos">Check film</button>
@@ -137,7 +136,7 @@
     <div class="abas">
       <button class="aba ativa" data-aba="ct" title="pasta com a TC; o RTSTRUCT é opcional (sem ele, o contorno externo é criado automaticamente)">TC (DICOM)</button>
       <button class="aba" data-aba="fantoma">2D (sem CT)</button>
-      <button class="aba" data-aba="abrir">Abrir plano</button>
+      <button class="aba" data-aba="abrir" title="imagens (TC, RM, PET) e planos do paciente que está aberto">Workflow</button>
     </div>
     <div class="painel-aba" id="aba-ct">
       <button id="b-pacientes-aba" class="pequeno" title="todos os pacientes do sistema, com as TCs e os planos de cada um">👥 Pacientes do sistema…</button>
@@ -163,9 +162,9 @@
       <button id="b-fantoma" class="primario">Criar fantoma virtual</button>
     </div>
     <div class="painel-aba oculto" id="aba-abrir">
-      <select id="planos-salvos" size="6"></select>
-      <div class="botoes"><button id="b-abrir" class="primario">Abrir</button>
-        <button id="b-apagar-salvo" class="perigo" title="apaga o plano salvo escolhido (vai para a lixeira; pede a senha)">Apagar…</button></div>
+      <div id="wf" class="wf"><p class="pequeno-txt">Abra um paciente para ver as imagens e os planos dele.</p></div>
+      <div class="botoes"><button id="b-wf-pacientes" class="pequeno" title="lista de todos os pacientes do sistema">Outro paciente…</button>
+        <button id="b-wf-atualizar" class="pequeno">Atualizar</button></div>
     </div>
   </section>
   <section class="aba-e-p oculto" id="sec-calc">
@@ -547,6 +546,7 @@
     <div class="linha-aprov-est"><span id="est-aprov-txt" class="pequeno-txt"></span>
       <button id="b-est-aprovar" class="pequeno" title="médico/físico: aprova as estruturas (alvos com a prescrição no nome, ex.: PTVPelve45@25); com o plano automático ligado, o plano é feito em seguida">Aprovar estruturas…</button>
       <button id="b-est-desaprovar" class="pequeno oculto" title="desaprova (com senha e motivo, fica registrado) para poder alterar ou apagar estruturas">Desaprovar…</button></div>
+    <label class="est-todas" title="mostrar ou esconder todas as estruturas de uma vez"><input type="checkbox" id="est-todas" checked> todas as estruturas</label>
     <ul id="lista-estruturas"></ul>
     <details class="sub" id="sec-auto"><summary>Contorno automático</summary>
       <div class="botoes">

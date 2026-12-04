@@ -667,7 +667,8 @@ def sitio_para_plano(sit: str | None, sexo: str | None, dose_gy: float) -> str:
     return sit
 
 
-def planejar_na_sessao(s, tecnica: str, alvo: str, dose_gy: float, fracoes: int, sitio: str | None = None) -> dict:
+def planejar_na_sessao(s, tecnica: str, alvo: str, dose_gy: float, fracoes: int, sitio: str | None = None,
+                       rotulo: str | None = None) -> dict:
     """Plano automático de uma técnica (3D ou VMAT) na sessão aberta, sem o gatilho da aprovação: as mesmas
     tentativas do plano automático dos casos. O plano fica na sessão, com a dose, para o físico avaliar."""
     tecnica = "VMAT" if str(tecnica).upper().startswith("V") else "3D"
@@ -685,11 +686,16 @@ def planejar_na_sessao(s, tecnica: str, alvo: str, dose_gy: float, fracoes: int,
                                     or sitio_das_estruturas(s) or info.get("sitio"),
                                     info.get("sexo"), float(dose_gy))
     usados = set(s.outros_planos) | ({s.plano.rotulo} if s.plano is not None else set())
-    rot = _rotulo(alvo, tecnica, 2)
-    k = 2
-    while rot in usados:
-        rot = f"{_rotulo(alvo, tecnica, 2)[:14]}_{k}"
-        k += 1
+    if rotulo:                                   # nome escolhido na tela
+        rot = rotulo[:16]
+        if rot in usados:
+            raise ValueError(f"Já existe um plano chamado {rot} neste paciente: escolha outro nome")
+    else:
+        rot = _rotulo(alvo, tecnica, 2)
+        k = 2
+        while rot in usados:
+            rot = f"{_rotulo(alvo, tecnica, 2)[:14]}_{k}"
+            k += 1
     avisos, hist = _com_tentativas(s, gr, sit, tecnica, pc, rot, None)
     return {"rotulo": s.plano.rotulo, "sitio": sit, "tentativas": hist, "avisos": avisos[:20],
             "escolhida": next((h["tentativa"] for h in hist if h.get("escolhida")), None)}

@@ -2229,6 +2229,68 @@ class Sessao:
             self.resultado["dvh"].pop(nome, None)
             self._atualizar_avaliacao()
 
+    def editar_estrutura(self, nome: str, novo_nome: str | None = None, cor=None) -> dict:
+        """Troca o nome e/ou a cor de uma estrutura. Estrutura aprovada não muda (desaprovar antes); com o plano
+        aprovado, o nome também não. O novo nome é levado para o plano (alvo da prescrição e dos campos,
+        densidades), para as derivadas e para o DVH já calculado. SRS-CON-061."""
+        if nome not in self.estruturas:
+            raise ErroUsuario(f"Estrutura {nome} não existe")
+        self._bloqueio_aprovacao(nome)
+        e = self.estruturas[nome]
+        feito = []
+        if cor is not None:
+            if isinstance(cor, str):
+                h = cor.strip().lstrip("#")
+                if len(h) != 6:
+                    raise ErroUsuario("Cor inválida")
+                cor = [int(h[i:i + 2], 16) for i in (0, 2, 4)]
+            cor = tuple(int(max(0, min(255, v))) for v in list(cor)[:3])
+            if len(cor) != 3:
+                raise ErroUsuario("Cor inválida")
+            if tuple(int(v) for v in e.cor) != cor:
+                e.cor = cor
+                feito.append("cor")
+        novo = (novo_nome or "").strip()
+        if novo and novo != nome:
+            if self.plano is not None and self.plano.estado != "RASCUNHO":
+                raise ErroUsuario("O plano está aprovado: desaprove para renomear estruturas")
+            if len(novo) > 64 or any(ch in novo for ch in '\\/"<>|'):
+                raise ErroUsuario("Nome inválido (até 64 caracteres, sem \\ / \" < > |)")
+            if novo in self.estruturas:
+                raise ErroUsuario(f"Já existe uma estrutura chamada {novo}")
+            e.nome = novo
+            self.estruturas = {(novo if k == nome else k): v for k, v in self.estruturas.items()}     # mesma ordem
+            if nome in self.derivadas:
+                self.derivadas[novo] = self.derivadas.pop(nome)
+            for d in self.derivadas.values():                  # derivadas que usam esta como origem
+                for k, v in list(d.items()):
+                    if v == nome:
+                        d[k] = novo
+                    elif isinstance(v, list):
+                        d[k] = [({**i, "estrutura": novo} if isinstance(i, dict) and i.get("estrutura") == nome
+                                 else (novo if i == nome else i)) for i in v]
+            self.editadas.discard(nome)
+            self.editadas.add(novo)
+            planos = ([self.plano] if self.plano is not None else [])
+            for p in planos:
+                if p.prescricao.estrutura_alvo == nome:
+                    p.prescricao.estrutura_alvo = novo
+                if nome in (p.densidades or {}):
+                    p.densidades[novo] = p.densidades.pop(nome)
+                for c in p.campos:
+                    sp = c.__dict__.get("_spec")
+                    if isinstance(sp, dict) and sp.get("alvo") == nome:
+                        sp["alvo"] = novo
+            if self.resultado:
+                for chave in ("dvh", "estatisticas"):
+                    d = self.resultado.get(chave)
+                    if isinstance(d, dict) and nome in d:
+                        self.resultado[chave] = {(novo if k == nome else k): v for k, v in d.items()}
+            feito.append(f"nome → {novo}")
+        if feito:
+            self._registrar(f"Estrutura {nome}: " + ", ".join(feito))
+        return self.resumo()
+
     def _atualizar_avaliacao(self):
         """Estrutura nova ou removida: atualiza DVH e restrições sem recalcular a dose."""
         if not (self.dose_atualizada and self.resultado and self.plano):

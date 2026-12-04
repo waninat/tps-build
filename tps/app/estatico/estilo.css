@@ -474,3 +474,11 @@ button.ligado { background: var(--acento2); border-color: var(--acento2); color:
 .cp-tec { font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 4px; min-width: 44px; text-align: center; background: #37474f; color: #fff; }
 .cp-tec.cp-IMRT { background: #6a4c93; } .cp-tec.cp-VMAT { background: #1f7a5c; }
 .cp-usar { display: flex; gap: 10px; align-items: end; margin-top: 8px; flex-wrap: wrap; } .cp-usar label { margin: 0; } .cp-usar input { width: 110px; }
+
+.est-todas { display: flex; gap: 6px; align-items: center; font-size: 12px; margin: 4px 0 2px; opacity: .9; }
+.est-nome[data-vis-est] { cursor: pointer; } .est-nome[data-vis-est]:hover { text-decoration: underline; }
+.wf { max-height: 46vh; overflow: auto; } .wf h4 { margin: 8px 0 4px; font-size: 12px; text-transform: uppercase; opacity: .7; }
+.wf-item { display: flex; gap: 6px; align-items: center; padding: 3px 0; flex-wrap: wrap; } .wf-item.atual { background: rgba(74, 158, 255, .12); }
+.wf-mod { font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; background: #37474f; color: #fff; min-width: 34px; text-align: center; }
+.aba-arrastando { opacity: .45; } .aba-alvo { outline: 2px dashed var(--acento, #4a9eff); }
+[draggable="true"].aba, [draggable="true"].aba-e, [draggable="true"].aba-d, [draggable="true"].doca-aba { cursor: grab; }

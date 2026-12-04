@@ -622,7 +622,7 @@ def plano_automatico(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
         try:
             r = automacao.planejar_na_sessao(s, str(d.get("tecnica", "3D")), str(d.get("alvo", "")),
                                              float(d.get("dose_total") or 0), int(d.get("fracoes") or 0),
-                                             d.get("sitio") or None)
+                                             d.get("sitio") or None, str(d.get("rotulo") or "").strip() or None)
         except ValueError as e:
             raise ErroUsuario(str(e)) from e
         finally:
@@ -1125,6 +1125,15 @@ def estrutura(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
                               itens=d.get("itens"), substituir=bool(d.get("substituir")))
     auditar(u, "estrutura_criada", s, **{k: v for k, v in d.items() if k != "cor"}, volume_cc=r["volume_cc"])
     return s.resumo()
+
+
+@app.post("/api/{sid}/estrutura/{nome}/editar")
+def editar_estrutura(sid: str, nome: str, d: dict = Body(...), u: dict = Depends(usuario)):
+    s = _s(sid)
+    with TRAVA(sid):
+        r = s.editar_estrutura(nome, d.get("nome"), d.get("cor"))
+    auditar(u, "estrutura_editada", s, nome=nome, novo_nome=d.get("nome"), cor=d.get("cor"))
+    return r
 
 
 @app.delete("/api/{sid}/estrutura/{nome}")

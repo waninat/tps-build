@@ -226,3 +226,17 @@ limite medial a 34 mm da linha média. Dice 0,977.
 VMAT de mama, mais uma rodada: tempo de entrega pedido 300 → 380 s (entregue: 346 s, 1779 UM). No caso de teste:
 V95 96,4 → 96,7%; D98 94,1 → 94,4%; D2 106,5 → 106,0%; V107 1,4 → 0,9%; pulmão ipsilateral V8Gy 14,5 → 13,9% e
 média 4,15 → 4,02 Gy; coração 1,00 → 0,83 Gy; mama contralateral 1,09 → 1,16 Gy. Adotado (`mama_tempo_entrega_s`).
+
+## Tela: estruturas, roda, abas e Workflow
+
+- **Janela da estrutura** (clique no quadrado de cor ou no nome): além do visual, **nome e cor**
+  (`POST /api/{sid}/estrutura/{nome}/editar`, `Sessao.editar_estrutura`). Estrutura aprovada não muda; com o plano
+  aprovado, o nome não muda. O nome novo vai para a prescrição, os campos, as densidades, as derivadas e o DVH.
+- **Roda do mouse / setas**: para cima, o corte sobe (índice +1); para baixo, desce.
+- **"todas as estruturas"**: caixa acima da lista que marca/desmarca todas (fica em estado intermediário quando só
+  algumas estão visíveis).
+- **Abas arrastáveis** (esquerda, as de dentro de Paciente, as de baixo e as da direita): a ordem fica em
+  `localStorage` (`tps_ordem_abas_*`).
+- **Workflow** (antes "Abrir plano"): imagens e planos do paciente aberto — TCs do sistema, planos da sessão,
+  automáticos e salvos; trocar, abrir e apagar plano salvo dali. RM/PET só aparecem como imagem secundária.
+- **3D auto / VMAT auto** pedem o **nome do plano** (`rotulo` em `/plano_automatico`); nome repetido é recusado.
