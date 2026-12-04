@@ -283,9 +283,9 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
     yk = {int(k): float(y[np.nonzero(mama_ia[k])[0]].max()) for k in ks}
     acima = {int(k): bool((k - k_max) * (1 if z_cresce else -1) > 0) for k in ks}
     bruto = np.array([yk[int(k)] if int(k) in cheio else
-                      (yk[int(k)] + posterior_mm if acima[int(k)] else      # ponta superior: a borda do próprio corte
+                      (yk[int(k)] + posterior_mm - 3.0 if acima[int(k)] else  # ponta superior: a borda do próprio corte
                        0.5 * (yk[int(k)] + yk[min(cheio, key=lambda q: abs(q - int(k)))]) + posterior_mm) for k in ks])
-    nj = min(len(bruto), 9)
+    nj = min(len(bruto), 5)
     liso = np.convolve(np.pad(bruto, nj // 2, mode="edge"), np.ones(nj) / nj, mode="valid")[:len(bruto)]
     frentes = {int(k): (y < liso[n] - posterior_mm)[:, None] for n, k in enumerate(ks)}
     k0, k1 = int(ks.min()), int(ks.max())
@@ -303,7 +303,7 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
         # pele e a parede fora da glândula); a gordura funda longe da rede (axila) não entra
         o = limite & (mama_ia[k] | raso | (gord & ((dist <= fundo_mm) | (prof <= faixa_mm) | _casco(mama_ia[k]))))
         if not tira_musculo[int(k)]:                       # abaixo do peitoral: a faixa inteira até as costelas
-            o = limite & (o | (prof <= faixa_mm + 10.0))
+            o = limite.copy()
         # músculo = tecido não gorduroso em peça que encosta na parede (o peitoral nasce no esterno e nas
         # costelas); sai ele e tudo o que fica entre ele e a parede (a "sombra" dele vista da parede)
         dcx, (fj, fi) = ndimage.distance_transform_edt(~cx_k, sampling=(dy, dx), return_indices=True)
@@ -316,8 +316,15 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
                 pe = fj * cx_k.shape[1] + fi                 # ponto da parede mais próximo de cada voxel
                 alt = np.zeros(cx_k.size)
                 np.maximum.at(alt, pe[mus], dcx[mus])        # até onde vai o músculo acima de cada ponto da parede
-                # vale também ~12 mm para os lados ao longo da parede: sem frestas nem degrau onde o músculo acaba
-                alt = ndimage.maximum_filter(alt.reshape(cx_k.shape), size=max(5, int(round(25.0 / min(dy, dx)))))
+                # vale também para os lados ao longo da parede, caindo 0,3 mm por mm (até ~40 mm): sem frestas e sem
+                # bolso fundo onde o músculo acaba
+                rr = max(2, int(round(40.0 / min(dy, dx))))
+                gy, gx = np.ogrid[-rr:rr + 1, -rr:rr + 1]
+                cone = -0.3 * np.sqrt((gy * dy) ** 2 + (gx * dx) ** 2)
+                cone[np.sqrt((gy * dy) ** 2 + (gx * dx) ** 2) > 40.0] = -1e6
+                j0_, j1_ = max(0, int(pe[mus].min() // cx_k.shape[1]) - rr - 2), int(pe[mus].max() // cx_k.shape[1]) + rr + 3
+                alt = alt.reshape(cx_k.shape)
+                alt[j0_:j1_] = np.maximum(ndimage.grey_dilation(alt[j0_:j1_], structure=cone), 0.0)
                 o &= ~(dcx <= alt[fj, fi])
         lab, n = ndimage.label(ndimage.binary_opening(o, structure=_disco(2.0, dy, dx)))
         if n > 1:                                          # a peça da mama: a que mais cobre a mama da rede

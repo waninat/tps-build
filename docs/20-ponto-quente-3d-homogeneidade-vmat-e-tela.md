@@ -193,3 +193,6 @@ para cima (peitoral); abaixo disso a faixa vai inteira até as costelas, múscul
 pontas (área da rede < 75% da maior) o limite posterior é a média entre a borda do corte e a do corte cheio mais
 próximo. Na altura do peitoral a caixa ganha mais 3 mm (intercostais/serrátil); recuo posterior de 6 mm.
 Dice 0,977; 1505 cc contra 1490 cc.
+Mama, sexta passada (z=−79, −73 e 68): abaixo do peitoral a região é o limite inteiro (sem teto de profundidade);
+a sombra do músculo se estende ao longo da parede caindo 0,3 mm/mm (até 40 mm), o que fecha o bolso fundo no canto
+póstero-lateral dos cortes superiores; na ponta superior o limite posterior recua mais 3 mm.
