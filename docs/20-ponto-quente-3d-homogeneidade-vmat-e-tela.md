@@ -240,3 +240,15 @@ média 4,15 → 4,02 Gy; coração 1,00 → 0,83 Gy; mama contralateral 1,09 →
 - **Workflow** (antes "Abrir plano"): imagens e planos do paciente aberto — TCs do sistema, planos da sessão,
   automáticos e salvos; trocar, abrir e apagar plano salvo dali. RM/PET só aparecem como imagem secundária.
 - **3D auto / VMAT auto** pedem o **nome do plano** (`rotulo` em `/plano_automatico`); nome repetido é recusado.
+
+## Pelve contra o contorno manual (um caso ginecológico)
+
+- **Reto** — a rede só tem "cólon": acabava em z=−51 (o contorno manual vai a −102) e, em cima, levava o sigmoide.
+  `posprocessamento.reto_completo` (acabamento fixo → `Reto_IA`): para cima, acima da ampola só a continuação do
+  tubo, sem aumentar de área; para baixo, segue o tubo de tecido mole cercado de gordura até a borda anal (disco de
+  9 mm, até 115 mm de comprimento total ou 16 mm da pele). Dice 0,58 → 0,75. Canal anal, parede retal e a exclusão
+  da bolsa intestinal passam a sair do reto completo.
+- **Bolsa intestinal** — `envelope_alcas(..., hu, cavidade_mm=40)`: além do fechamento de 12 mm, um de 40 mm em
+  que só entra gordura/gás (mesentério). Dice no intervalo contornado 0,82 → 0,89.
+- **Fêmur** — `CABECA_FEMORAL_MM` 70 → 115 (cabeça, colo e trocanteres). Dice 0,78–0,81 → 0,95–0,96.
+- **Bexiga** — 0,945, sem mudança.

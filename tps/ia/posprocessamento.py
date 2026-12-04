@@ -64,6 +64,95 @@ def reto_do_colon(colon: np.ndarray, x: np.ndarray, y: np.ndarray, z: np.ndarray
     return out, zfim
 
 
+def reto_completo(reto: np.ndarray, colon: np.ndarray, hu: np.ndarray, corpo: np.ndarray, y: np.ndarray, z: np.ndarray,
+                  passo_mm: tuple, raio_mm: float = 9.0, comprimento_mm: float = 115.0, pele_mm: float = 16.0, ampola_mm: float = 24.0,
+                  hu_tecido: tuple = (-40.0, 200.0)) -> np.ndarray:
+    """Reto como se desenha: só o tubo retal, da junção retossigmoide até a borda anal. SRS-CON-041.
+
+    A rede entrega o cólon; o `reto` tirado dele (a) leva junto as alças de sigmoide que encostam no tubo nos cortes
+    de cima e (b) acaba onde o cólon da rede acaba — muitas vezes bem acima do canal anal.
+    Para cima: a partir do corte mais baixo, cada corte fica com a parte do cólon que continua o tubo do corte de
+    baixo; acima da ampola (`ampola_mm`) só o que está a até 3 mm do corte de baixo, sem aumentar de área (o que
+    sobra sai pela frente, por onde o sigmoide encosta).
+    Para baixo: segue o tubo de tecido mole cercado de gordura (reto baixo e canal anal) corte a corte — um disco de
+    `raio_mm` encostado na gordura de trás, centrado entre as gorduras dos lados — até chegar a `pele_mm` da pele
+    ou o comprimento total passar de `comprimento_mm`."""
+    out = np.zeros_like(reto)
+    ks = np.nonzero(reto.any(axis=(1, 2)))[0]
+    if not len(ks):
+        return out
+    dz, dy, dx = (abs(float(v)) for v in passo_mm)
+    z = np.asarray(z, float)
+    sobe = z[-1] >= z[0]
+    ordem = [int(k) for k in (ks if sobe else ks[::-1])]              # de baixo para cima
+    d6, d3 = _disco(6.0, dy, dx), _disco(3.0, dy, dx)
+    atual = _maior(reto[ordem[0]])
+    out[ordem[0]] = atual
+    areas = [float(atual.sum())]
+    for k in ordem[1:]:
+        lab, n = ndimage.label(colon[k])
+        viz = ndimage.binary_dilation(atual, structure=d6)
+        ids = np.unique(lab[viz & colon[k]])
+        m = np.isin(lab, ids[ids > 0])                                # a peça inteira do cólon que continua o tubo
+        if not m.any():
+            break
+        if abs(z[k] - z[ordem[0]]) > ampola_mm:                       # acima da ampola: só a continuação do tubo,
+            m2 = _maior(colon[k] & ndimage.binary_dilation(atual, structure=d3))
+            m = m2 if m2.any() else m
+            teto = 1.05 * areas[-1]                                   # sem engordar; o que sobra sai pela frente
+            if m.sum() > teto:                                        # (o sigmoide encosta por anterior; +y = posterior)
+                linhas = m.sum(axis=1)
+                acum = np.cumsum(linhas[::-1])[::-1] if y[1] > y[0] else np.cumsum(linhas)
+                corte = np.nonzero(acum <= teto)[0]
+                if len(corte):
+                    if y[1] > y[0]:
+                        m[:corte[0]] = False
+                    else:
+                        m[corte[-1] + 1:] = False
+                    m = _maior(m)
+        out[k] = ndimage.binary_fill_holes(m)
+        atual = out[k]
+        areas.append(float(m.sum()))
+    # para baixo
+    k = ordem[0]
+    passo_k = -1 if sobe else 1
+    z_topo = float(z[np.nonzero(out.any(axis=(1, 2)))[0]].max() if sobe else z[np.nonzero(out.any(axis=(1, 2)))[0]].min())
+    jj, ii = np.nonzero(out[k])
+    cj, ci = float(jj.mean()), float(ii.mean())
+    ny, nx = out[k].shape
+    gj, gi = np.mgrid[0:ny, 0:nx]
+    rj, ri = raio_mm / dy, raio_mm / dx
+    prof = None
+    while 0 <= k + passo_k < out.shape[0]:
+        k += passo_k
+        if abs(z[k] - z_topo) > comprimento_mm:
+            break
+        mole = (hu[k] > hu_tecido[0]) & (hu[k] < hu_tecido[1]) & corpo[k]
+        busca = ((gj - cj) / (1.4 * rj)) ** 2 + ((gi - ci) / (1.4 * ri)) ** 2 <= 1
+        r = mole & busca
+        if r.sum() < 0.25 * busca.sum():
+            break
+        lab, n = ndimage.label(r)
+        if n > 1:                                                     # a peça mais próxima do centro anterior
+            dist = [np.hypot(*(np.array(ndimage.center_of_mass(lab == q)) - (cj, ci))) for q in range(1, n + 1)]
+            r = lab == (int(np.argmin(dist)) + 1)
+        jr, ir = np.nonzero(r)
+        ci = 0.5 * ci + 0.5 * float(ir.mean())                         # entre as gorduras dos lados
+        col = r[:, int(round(ci))] if r[:, int(round(ci))].any() else r.any(axis=1)
+        jb = int(np.nonzero(col)[0].max())                            # borda de trás (+y = posterior)
+        if jb < cj + 1.4 * rj - 1:                                    # há gordura atrás: encosta nela
+            cj = 0.5 * cj + 0.5 * (jb - rj)
+        disco = ((gj - cj) / rj) ** 2 + ((gi - ci) / ri) ** 2 <= 1
+        m = _maior(mole & disco)
+        if m.sum() < 0.4 * disco.sum():
+            break
+        prof = ndimage.distance_transform_edt(corpo[k], sampling=(dy, dx))
+        if prof[int(round(min(ny - 1, max(0, cj)))), int(round(min(nx - 1, max(0, ci))))] < pele_mm:
+            break                                                     # chegou à pele: borda anal
+        out[k] = ndimage.binary_fill_holes(m)
+    return out
+
+
 def parede(m: np.ndarray, x: np.ndarray, y: np.ndarray, espessura_mm: float = 3.0) -> np.ndarray:
     """Parede de órgão oco: o órgão menos ele mesmo erodido no plano axial."""
     it = max(1, int(round(espessura_mm / float(abs(x[1] - x[0])))))
@@ -615,19 +704,30 @@ def saco_pericardico(coracao_m: np.ndarray, hu: np.ndarray, y: np.ndarray, passo
     return out
 
 
-def envelope_alcas(alcas: np.ndarray, passo_mm: tuple, fechar_mm: float = 12.0) -> np.ndarray:
-    """Envelope das alças (delgado + duodeno + cólon): fechamento morfológico por corte (preenche o espaço entre as
-    alças, como o contorno RTOG da bolsa intestinal) e buracos preenchidos. Feito corte a corte (pouca memória)."""
+def envelope_alcas(alcas: np.ndarray, passo_mm: tuple, fechar_mm: float = 12.0, hu: np.ndarray | None = None,
+                   cavidade_mm: float = 28.0, hu_gordura: float = 0.0) -> np.ndarray:
+    """Envelope das alças (delgado + duodeno + cólon), corte a corte (pouca memória). SRS-CON-042.
+
+    Fechamento de `fechar_mm` (o espaço entre alças vizinhas) e buracos preenchidos. Com `hu`, a bolsa é a cavidade
+    como se desenha: um segundo fechamento, de `cavidade_mm`, em que só entra o que é gordura ou gás (mesentério e
+    omento entre as alças e até a parede) — músculo (psoas, parede), vasos e vísceras sólidas ficam fora."""
     from scipy import ndimage
     dy, dx = passo_mm[1], passo_mm[2]
-    ry, rx = max(1, int(round(fechar_mm / dy))), max(1, int(round(fechar_mm / dx)))
-    yy, xx = np.ogrid[-ry:ry + 1, -rx:rx + 1]
-    disco = (yy * dy) ** 2 + (xx * dx) ** 2 <= fechar_mm ** 2
+    disco = _disco(fechar_mm, dy, dx)
+    ry, rx = disco.shape[0] // 2, disco.shape[1] // 2
+    grande = _disco(cavidade_mm, dy, dx) if hu is not None else None
     out = np.zeros_like(alcas)
     for k in np.nonzero(alcas.any(axis=(1, 2)))[0]:
         f = np.pad(alcas[k], ((ry, ry), (rx, rx)))
-        f = ndimage.binary_closing(f, structure=disco)[ry:-ry, rx:-rx]
-        out[k] = ndimage.binary_fill_holes(f)
+        f = ndimage.binary_fill_holes(ndimage.binary_closing(f, structure=disco)[ry:-ry, rx:-rx])
+        if grande is not None:
+            gy, gx = grande.shape[0] // 2, grande.shape[1] // 2
+            g = ndimage.binary_closing(np.pad(f, ((gy, gy), (gx, gx))), structure=grande)[gy:-gy, gx:-gx]
+            f = f | (g & (hu[k] < hu_gordura))
+            f = ndimage.binary_opening(ndimage.binary_closing(np.pad(f, 6), structure=_disco(4.0, dy, dx)),
+                                       structure=_disco(3.0, dy, dx))[6:-6, 6:-6] | alcas[k]
+            f = ndimage.binary_fill_holes(f)
+        out[k] = f
     return out
 
 
@@ -640,4 +740,10 @@ def bowel_bag(cavidade: np.ndarray, z: np.ndarray, excluir: list[np.ndarray], z_
             m &= ~e
     if z_topo_alvo is not None:
         m[z > z_topo_alvo + acima_mm] = False
+    for k in np.nonzero(m.any(axis=(1, 2)))[0]:           # lascas que sobram em volta do que foi excluído
+        a = ndimage.binary_opening(m[k], iterations=2)
+        if a.any():
+            lab, n = ndimage.label(a)
+            t = ndimage.sum(a, lab, range(1, n + 1))
+            m[k] = ndimage.binary_dilation(np.isin(lab, [q + 1 for q in range(n) if t[q] >= 0.05 * t.max()]), iterations=2) & m[k]
     return m

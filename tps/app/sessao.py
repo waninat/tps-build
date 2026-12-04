@@ -1965,7 +1965,7 @@ class Sessao:
             return cache[chave]
 
         corpo = None
-        reto, z_reto = None, None
+        reto, z_reto, reto_ok = None, None, None
         vols: dict[str, np.ndarray] = {}
         acab: dict[str, tuple] = {}          # acabamento próprio do órgão: aplicado na revisão, numa estrutura _IA
         for o in pedidos:
@@ -1976,8 +1976,20 @@ class Sessao:
             if pos in ("reto", "parede_retal", "canal_anal"):
                 if reto is None:
                     reto, z_reto = P.reto_do_colon(v, cx, cy, cz, reto_zmax_mm)
-                v = {"reto": reto, "parede_retal": P.parede(reto, cx, cy, IA.PAREDE_RETAL_MM),
-                     "canal_anal": P.inferior(reto, cz, IA.CANAL_ANAL_MM)}[pos]
+                    passo = (float(abs(cz[1] - cz[0])) if len(cz) > 1 else 3.0, float(abs(cy[1] - cy[0])),
+                             float(abs(cx[1] - cx[0])))
+                    self.progresso = "IA: seguindo o reto até a borda anal…"
+                    # como se desenha: só o tubo retal, até a borda anal (a rede para onde o cólon dela acaba)
+                    corpo = self._corpo_ct() if corpo is None else corpo
+                    reto_ok = P.reto_completo(reto, v, self.ct.hu, corpo, cy, cz, passo)
+                    if not reto_ok.any():
+                        reto_ok = reto
+                if pos == "reto":
+                    v = reto
+                    acab[o] = (lambda w: reto_ok, "só o tubo retal, da junção retossigmoide até a borda anal", True)
+                else:                                 # derivadas: do reto completo
+                    v = (P.parede(reto_ok, cx, cy, IA.PAREDE_RETAL_MM) if pos == "parede_retal"
+                         else P.inferior(reto_ok, cz, IA.CANAL_ANAL_MM))
             elif pos == "cabeca_femoral":             # só cabeça e colo: os 7 cm superiores do fêmur
                 ks = np.nonzero(v.any(axis=(1, 2)))[0]
                 v = v.copy()
@@ -2054,8 +2066,8 @@ class Sessao:
                 self.progresso = "IA: montando a bolsa intestinal (envelope das alças)…"
                 passo = (float(abs(cz[1] - cz[0])) if len(cz) > 1 else 3.0, float(abs(cy[1] - cy[0])),
                          float(abs(cx[1] - cx[0])))
-                v = P.envelope_alcas(v, passo)
-                v = P.bowel_bag(v, cz, [vol_de(["urinary_bladder"]), reto, osso], ztopo,
+                v = P.envelope_alcas(v, passo, hu=self.ct.hu, cavidade_mm=40.0)
+                v = P.bowel_bag(v, cz, [vol_de(["urinary_bladder"]), reto_ok if reto_ok is not None else reto, osso], ztopo,
                                 IA.BOWEL_BAG_ACIMA_DO_ALVO_MM)
             vols[o] = v
         criadas, faltam = [], []

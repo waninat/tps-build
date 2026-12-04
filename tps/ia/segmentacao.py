@@ -89,7 +89,7 @@ GRUPOS = {
                          "cristalino_e", "cristalino_d", "nervo_optico_e", "nervo_optico_d", "cavidade_oral",
                          "constritores", "mandibula", "tireoide", "encefalo"],
 }
-CABECA_FEMORAL_MM = 70.0        # das classes de fêmur, guarda só os 7 cm superiores (cabeça + colo)
+CABECA_FEMORAL_MM = 115.0       # das classes de fêmur, guarda os 11,5 cm superiores (cabeça, colo e trocanteres)
 CANAL_ANAL_MM = 30.0            # canal anal = 3 cm inferiores do reto segmentado
 PAREDE_RETAL_MM = 3.0
 BOWEL_BAG_ACIMA_DO_ALVO_MM = 20.0

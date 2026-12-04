@@ -313,3 +313,48 @@ def test_revisao_regras_gerais():
     assert (nova == bom).mean() > 0.999 and nova[8].any() and nova[5, 40, 40]
     corr, _, nova = revisar("medula", bom, corpo, (3.0, 1.0, 1.0), lambda m: m & (X < 5), "regularizada")
     assert corr and "regularizada" in corr[0] and not nova[:, :, x >= 5].any()
+
+
+def test_reto_completo_segue_ate_a_borda_anal_e_larga_o_sigmoide():
+    """O cólon da rede acaba acima do canal anal e, em cima, traz o sigmoide junto: o reto completo desce pelo tubo
+    de tecido mole cercado de gordura e, acima da ampola, fica só com a continuação do tubo. SRS-CON-041."""
+    from scipy import ndimage
+
+    from tps.ia.posprocessamento import reto_completo, reto_do_colon
+    x = np.arange(-80, 81, 1.0)
+    z = np.arange(-120, 61, 3.0)
+    Z, Y, X = np.meshgrid(z, x, x, indexing="ij")
+    corpo = (X ** 2 + Y ** 2 <= 78 ** 2) & (Z > -110)
+    tubo = X ** 2 + (Y - 20) ** 2 <= 9 ** 2                           # reto baixo/canal anal: tecido mole no meio da gordura
+    ampola = (X ** 2 + (Y - 20) ** 2 <= 20 ** 2) & (Z >= -40)
+    sigmoide = ((X + 25) ** 2 + (Y + 5) ** 2 <= 22 ** 2) & (Z >= 0)   # encosta por anterior a partir de z=0
+    hu = np.full(X.shape, -100.0, np.float32)                         # gordura
+    hu[tubo | ampola | sigmoide] = 40.0
+    hu[~corpo] = -1000.0
+    colon = (ampola | sigmoide) & (Z >= -40)                          # a rede só marcou de −40 para cima
+    bruto, _ = reto_do_colon(colon, x, x, z)
+    r = reto_completo(bruto, colon, hu, corpo, x, z, (3.0, 1.0, 1.0), comprimento_mm=200.0)
+    ks = np.nonzero(r.any(axis=(1, 2)))[0]
+    assert z[ks].min() <= -90                                         # desceu pelo tubo bem abaixo do cólon da rede
+    kb = int(np.argmin(np.abs(z + 70)))
+    assert (r[kb] & tubo[kb]).sum() / tubo[kb].sum() > 0.8 and ndimage.label(r[kb])[1] == 1
+    kc = int(np.argmin(np.abs(z - 30)))
+    assert (r[kc] & ampola[kc]).sum() > 0.6 * r[kc].sum()
+
+
+def test_envelope_das_alcas_como_cavidade():
+    """Com a TC, o envelope preenche a gordura entre alças afastadas (mesentério), mas não o músculo. SRS-CON-042."""
+    from tps.ia.posprocessamento import envelope_alcas
+    x = np.arange(-100, 101, 2.0)
+    Z, Y, X = np.meshgrid(np.arange(0, 9, 3.0), x, x, indexing="ij")
+    a1 = (X + 30) ** 2 + Y ** 2 <= 15 ** 2
+    a2 = (X - 30) ** 2 + Y ** 2 <= 15 ** 2
+    hu = np.full(X.shape, -90.0, np.float32)
+    musculo = (np.abs(X) < 6) & (Y > 2) & (Y < 12)                    # psoas entre as alças, atrás
+    hu[musculo] = 50.0
+    hu[a1 | a2] = 20.0
+    simples = envelope_alcas(a1 | a2, (3.0, 2.0, 2.0))
+    cav = envelope_alcas(a1 | a2, (3.0, 2.0, 2.0), hu=hu, cavidade_mm=40.0)
+    assert not simples[1, 50, 50] and cav[1, 49, 50]                  # o meio (gordura) só entra na cavidade
+    assert (cav & musculo).sum() < 0.3 * musculo.sum()
+    assert (cav & (a1 | a2)).sum() == (a1 | a2).sum()
