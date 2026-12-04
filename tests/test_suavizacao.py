@@ -141,12 +141,29 @@ def test_traqueia_luz_inteira_sem_entrar_no_pulmao():
     ia = luz.copy()
     ia[3] &= Y[3] < -2                                               # corte parcial: só a parte anterior
     ia[6] &= (X[6] ** 2 + Y[6] ** 2 <= 4 ** 2)
-    t = traqueia(ia, hu, (3.0, 1.0, 1.0), [pulmao])
+    t = traqueia(ia, hu, (3.0, 1.0, 1.0), [pulmao], parede_mm=0.0)
     for k in (3, 6):
         assert (t[k] & luz[k]).sum() / luz[k].sum() > 0.98
         assert ndimage.label(t[k])[1] == 1
     assert not (t & pulmao).any()
     assert (t & ~luz).sum() / luz.sum() < 0.15                       # o brônquio entra só até o alcance
+    tp = traqueia(ia, hu, (3.0, 1.0, 1.0), [pulmao])                 # com a parede (2 mm), como se desenha
+    assert 1.3 < tp[1].sum() / luz[1].sum() < 1.7 and not (tp & pulmao).any()
+
+
+def test_traqueia_para_na_carina():
+    """A rede segue pelos brônquios; o contorno termina onde a luz se divide em duas. SRS-CON-048."""
+    from tps.ia.posprocessamento import traqueia
+    x = np.arange(-60, 61, 1.0)
+    z = np.arange(0, 90, 3.0)
+    Z, Y, X = np.meshgrid(z, x, x, indexing="ij")
+    tronco = (X ** 2 + Y ** 2 <= 9 ** 2) & (Z >= 30)
+    bronq = (((X - 14) ** 2 + Y ** 2 <= 6 ** 2) | ((X + 14) ** 2 + Y ** 2 <= 6 ** 2)) & (Z < 30)
+    luz = tronco | bronq
+    hu = np.where(luz, -900.0, 40.0).astype(np.float32)
+    t = traqueia(luz, hu, (3.0, 1.0, 1.0), [], z_cresce=True)
+    ks = np.nonzero(t.any(axis=(1, 2)))[0]
+    assert z[ks].min() == 30 and z[ks].max() == z.max()
 
 
 def test_medula_regular_em_todos_os_cortes():

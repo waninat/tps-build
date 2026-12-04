@@ -213,3 +213,12 @@ template*. Template = arquivo YAML: os de fábrica em `dados/modelos_plano/` (ar
   (`_ocultos.yaml`) e volta em *Restaurar os de fábrica* (`POST /api/modelos_plano/restaurar`).
 - Mama 3D: `margem_posterior_mm: 3` (lado do pulmão) — pulmão ipsilateral V8Gy 22,9 → 19,8% no caso de teste, com
   a mesma cobertura; continua acima de 15%: duas tangentes não cumprem esse limite nessa anatomia.
+
+## Demais órgãos contra o contorno manual (mesmo caso)
+
+Dice total / nos cortes em comum: Coração_IA 0,92 / 0,93; pulmões 0,96 (faltam ~12 mm na base, modelo rápido);
+esôfago 0,71 / 0,73 (órgão fino; mesmo volume); medula 0,89 nos cortes em comum (a rede vai além do que foi
+contornado); traqueia da rede 0,73 / 0,81. **Traqueia** passou a ter acabamento fixo (`_IA` sempre): luz inteira,
++ 2 mm de parede e corte na carina (onde a luz vira duas peças ou dobra de largura) — 0,87 / 0,90.
+Mama: limite posterior na ponta inferior recua conforme a área da rede cai abaixo de 65% da maior (até 16 mm);
+limite medial a 34 mm da linha média. Dice 0,977.

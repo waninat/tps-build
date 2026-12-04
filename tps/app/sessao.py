@@ -2010,8 +2010,9 @@ class Sessao:
                     pulmoes = [vol_de([c_]) for c_ in ("lung_upper_lobe_left", "lung_lower_lobe_left",
                                                        "lung_upper_lobe_right", "lung_middle_lobe_right",
                                                        "lung_lower_lobe_right")]
-                    acab[o] = (lambda w, passo=passo, pulmoes=pulmoes: P.traqueia(w, self.ct.hu, passo, pulmoes),
-                               "luz inteira em todos os cortes")
+                    acab[o] = (lambda w, passo=passo, pulmoes=pulmoes: P.traqueia(
+                        w, self.ct.hu, passo, pulmoes, z_cresce=bool(len(cz) < 2 or cz[1] > cz[0])),
+                               "luz inteira mais a parede, até a carina", True)
                 else:
                     acab[o] = (lambda w, passo=passo: P.medula(w, self.ct.hu, passo),
                                "forma regularizada corte a corte")

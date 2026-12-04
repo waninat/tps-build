@@ -213,7 +213,7 @@ def coracao(m: np.ndarray, hu: np.ndarray, passo_mm: tuple, excluir: list | None
 
 
 def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dentro: np.ndarray, x: np.ndarray,
-                    y: np.ndarray, passo_mm: tuple, lado: str, z_cresce: bool = True, x_meio: float | None = None, medial_mm: float = 32.0,
+                    y: np.ndarray, passo_mm: tuple, lado: str, z_cresce: bool = True, x_meio: float | None = None, medial_mm: float = 34.0,
                     posterior_mm: float = 6.0, costela_mm: float = 18.0, hu_osso: float = 150.0,
                     musculo_mm: float = 4.0, alcance_mm: float = 12.0, topo_frac: float = 0.5,
                     pele_mm: float = 8.0, hu_musculo: float = -10.0, peitoral_mm: float = 40.0, peitoral_abaixo_mm: float = 30.0, intercostal_mm: float = 3.0, fundo_mm: float = 6.0,
@@ -277,15 +277,20 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
     cxs = {int(k): caixa(int(k)) for k in ks}
     # limite posterior (linha axilar): acompanha a borda posterior da mama da rede, corte a corte, `posterior_mm` à
     # frente dela; nos cortes das pontas (pouca mama) vale o do corte cheio mais próximo; suavizado em z
-    # na ponta inferior (área da rede < 75% da maior) a glândula afila mais depressa do que a faixa que se desenha: vale a
-    # média entre a borda do próprio corte e a do corte cheio mais próximo, sem o recuo
-    cheio = [int(k) for k in ks if areas[k] >= 0.75 * areas[k_max]]
+    # na ponta inferior a glândula afila mais depressa do que a faixa que se desenha: abaixo de 65% da maior área o
+    # limite vai ficando para trás da borda da rede (até 16 mm), na proporção do que falta de área. Na ponta superior
+    # (área < 75%) vale a borda do próprio corte, 3 mm à frente.
     yk = {int(k): float(y[np.nonzero(mama_ia[k])[0]].max()) for k in ks}
+    frac = {int(k): float(areas[k] / areas[k_max]) for k in ks}
     acima = {int(k): bool((k - k_max) * (1 if z_cresce else -1) > 0) for k in ks}
-    bruto = np.array([yk[int(k)] if int(k) in cheio else
-                      (yk[int(k)] + posterior_mm - 3.0 if acima[int(k)] else  # ponta superior: a borda do próprio corte
-                       0.5 * (yk[int(k)] + yk[min(cheio, key=lambda q: abs(q - int(k)))]) + posterior_mm) for k in ks])
-    nj = min(len(bruto), 5)
+
+    def borda(k: int) -> float:
+        if acima[k]:
+            return yk[k] + (posterior_mm - 3.0 if frac[k] < 0.75 else 0.0)
+        return yk[k] + posterior_mm + min(16.0, -posterior_mm + 55.0 * max(0.0, 0.65 - frac[k]))
+
+    bruto = np.array([borda(int(k)) for k in ks])
+    nj = min(len(bruto), 3)
     liso = np.convolve(np.pad(bruto, nj // 2, mode="edge"), np.ones(nj) / nj, mode="valid")[:len(bruto)]
     frentes = {int(k): (y < liso[n] - posterior_mm)[:, None] for n, k in enumerate(ks)}
     k0, k1 = int(ks.min()), int(ks.max())
@@ -391,11 +396,14 @@ def _disco(r_mm: float, dy: float, dx: float) -> np.ndarray:
 
 
 def traqueia(m: np.ndarray, hu: np.ndarray, passo_mm: tuple, excluir: list | None = None, hu_ar: float = -500.0,
-             alcance_mm: float = 14.0) -> np.ndarray:
-    """Traqueia com a luz inteira em cada corte. SRS-CON-048.
+             alcance_mm: float = 14.0, parede_mm: float = 2.0, ate_carina: bool = True, z_cresce: bool = True,
+             alargamento: float = 2.0) -> np.ndarray:
+    """Traqueia como se desenha: a luz inteira em cada corte, mais a parede, até a carina. SRS-CON-048.
 
     A IA às vezes marca só parte da luz. Em cada corte que ela marcou, o contorno cresce pelo ar (HU < `hu_ar`) ligado
-    à máscara, até `alcance_mm` dela, sem entrar nos pulmões (`excluir`); buracos preenchidos, uma peça por corte."""
+    à máscara, até `alcance_mm` dela, sem entrar nos pulmões (`excluir`); buracos preenchidos, uma peça por corte.
+    Depois: `parede_mm` em volta (a parede da traqueia entra no contorno manual) e, com `ate_carina`, saem os cortes
+    de baixo a partir de onde a luz se divide em dois brônquios ou dobra de largura (a rede segue pelos brônquios)."""
     if not m.any():
         return m
     _dz, dy, dx = (abs(float(v)) for v in passo_mm)
@@ -404,7 +412,9 @@ def traqueia(m: np.ndarray, hu: np.ndarray, passo_mm: tuple, excluir: list | Non
         if e is not None:
             fora |= e
     out = m.copy()
-    for k in np.nonzero(m.any(axis=(1, 2)))[0]:
+    ks = np.nonzero(m.any(axis=(1, 2)))[0]
+    larg, pecas = {}, {}
+    for k in ks:
         perto = ndimage.distance_transform_edt(~m[k], sampling=(dy, dx)) <= alcance_mm
         ar = (hu[k] < hu_ar) & perto & ~fora[k]
         lab, n = ndimage.label(ar | m[k])
@@ -412,7 +422,23 @@ def traqueia(m: np.ndarray, hu: np.ndarray, passo_mm: tuple, excluir: list | Non
         r = np.isin(lab, ids[ids > 0])
         # meio voxel de parede (efeito de volume parcial) e alisamento
         r = ndimage.binary_closing(np.pad(r, 3), structure=_disco(2.0, dy, dx))[3:-3, 3:-3] | r
-        out[k] = _maior(ndimage.binary_fill_holes(r) & ~fora[k])
+        r = ndimage.binary_fill_holes(r) & ~fora[k]
+        pecas[int(k)] = ndimage.label(ndimage.binary_opening(r, structure=_disco(1.5, dy, dx)))[1]
+        out[k] = _maior(r)
+        ii = np.nonzero(out[k].any(axis=0))[0]
+        larg[int(k)] = (ii.max() - ii.min() + 1) * dx if len(ii) else 0.0
+    if ate_carina and len(ks) >= 8:
+        ordem = [int(k) for k in (ks[::-1] if z_cresce else ks)]            # de cima para baixo
+        ref = float(np.median([larg[k] for k in ordem[:max(4, int(0.6 * len(ordem)))]]))
+        for n, k in enumerate(ordem):
+            if n >= len(ordem) // 2 and (pecas[k] >= 2 or larg[k] > alargamento * ref):
+                for q in ordem[n:]:
+                    out[q] = False
+                break
+    if parede_mm > 0:
+        d = _disco(parede_mm, dy, dx)
+        for k in np.nonzero(out.any(axis=(1, 2)))[0]:
+            out[k] = ndimage.binary_dilation(out[k], structure=d) & ~fora[k]
     return out
 
 
