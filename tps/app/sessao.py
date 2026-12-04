@@ -809,6 +809,9 @@ class Sessao:
                         (norm.get("volume_pct", 95), norm.get("dose_pct", 100)))
         if aj.get("isocentro") is not None:
             self.isocentro = tuple(round(float(v), 1) for v in aj["isocentro"])
+        tec = str(md.get("tecnica", "3D")).upper()
+        if tec in ("VMAT", "IMRT"):                     # template de plano inverso: feixes + objetivos, sem calcular
+            return self._aplicar_modelo_inverso(md, modelo_id, rotulo, alvo, tec)
         g = self.grade
         eixos = (g.x, g.y, g.z)
         am = self.estruturas[alvo].mascara
@@ -849,6 +852,9 @@ class Sessao:
                     c0 = Campo("t", float(gantry), isocentro_mm=self.isocentro)
                     u_ant, _ = projetar_bev(np.array([[self.isocentro[0], self.isocentro[1] - 150, self.isocentro[2]]]), c0)
                     margem["x2" if u_ant[0] > 0 else "x1"] = float(md["flash_mm"])
+                    mp = aj.get("margem_posterior_mm", md.get("margem_posterior_mm"))
+                    if mp is not None:                      # lado do pulmão: margem própria (menos pulmão no campo)
+                        margem["x1" if u_ant[0] > 0 else "x2"] = float(mp)
                 spec = {"nome": cdef.get("nome"), "gantry": gantry, "colimador": cdef.get("colimador", 0),
                         "peso": cdef.get("peso", 1.0), "modo": "conformado", "alvo": alvo, "margem": margem,
                         "ponto_encontro": md.get("ponto_encontro", "fora"), "blindagens": blind_}
@@ -908,6 +914,97 @@ class Sessao:
         out = self.resumo()
         out["modelo_aplicado"] = info
         return out
+
+    def _aplicar_modelo_inverso(self, md: dict, modelo_id: str, rotulo: str, alvo: str, tec: str) -> dict:
+        """Template de IMRT/VMAT: cria os feixes (arcos ou campos) e devolve os objetivos e as opções do template,
+        com as doses na escala da prescrição do plano. A otimização fica para o Calcular. SRS-PLN-088."""
+        from tps.planejamento import modelos_plano as MP
+        nomes = list(self.estruturas)
+        rx = self.plano.prescricao.dose_total_gy
+        if tec == "VMAT":
+            a = md.get("arcos") or {}
+            self.campos_vmat(int(a.get("n", 2)), float(a.get("inicio", 181)), float(a.get("fim", 179)),
+                             str(a.get("sentido", "CW")), alvo, float(a.get("margem_mm", 5)), a.get("colimadores"))
+        else:
+            margem = dict(md.get("margem") or {"x1": 5, "x2": 5, "y1": 5, "y2": 5})
+            for cdef in md.get("campos") or []:
+                self.salvar_campo({"nome": cdef.get("nome"), "gantry": float(cdef.get("gantry", 0)),
+                                   "colimador": cdef.get("colimador", 0), "mesa": cdef.get("mesa", 0),
+                                   "modo": "conformado", "alvo": alvo, "margem": margem, "ponto_encontro": "fora"})
+            self.plano.tecnica = "IMRT"
+        objs, faltam = [], []
+        for o in md.get("objetivos") or []:
+            pad = o.get("estrutura")
+            n = alvo if pad == "@alvo" else MP.achar_estrutura(nomes, pad if isinstance(pad, list) else [str(pad)])
+            if not n:
+                faltam.append(str((pad if isinstance(pad, list) else [pad])[-1]).strip("^$").replace("\\", ""))
+                continue
+            d = o.get("dose_gy") if o.get("dose_pct") is None else round(float(o["dose_pct"]) / 100.0 * rx, 2)
+            objs.append({"estrutura": n, "tipo": o.get("tipo", "max"), "dose_gy": d,
+                         "volume_pct": o.get("volume_pct", ""), "peso": o.get("peso", 1)})
+        avisos = [f"Template: estrutura não encontrada neste caso, objetivo deixado de fora — {x}" for x in faltam]
+        self.avisos = avisos + self.avisos
+        self._registrar(f"Plano {rotulo} criado pelo template {md.get('nome', modelo_id)} ({tec}, alvo {alvo})")
+        out = self.resumo()
+        out["modelo_aplicado"] = {"modelo": modelo_id, "alvo": alvo, "tecnica": tec, "objetivos": objs,
+                                  "opcoes_inverso": md.get("opcoes_inverso") or {}, "avisos": avisos}
+        return out
+
+    def modelo_do_plano(self, nome: str, sitio: str = "", descricao: str = "", objetivos: list | None = None,
+                        opcoes: dict | None = None, margem: dict | None = None) -> dict:
+        """Guarda o plano atual como template da clínica: técnica, dose e frações, feixes (campos ou arcos),
+        normalização e — nos planos inversos — os objetivos, com as doses em % da prescrição e as estruturas pelo
+        código TG-263 (ou pelo nome), para valer em outro paciente. SRS-PLN-088."""
+        from tps.planejamento import modelos_plano as MP
+        self._exigir_plano()
+        p, pr = self.plano, self.plano.prescricao
+        princ = [c for c in p.campos if c.campo_pai is None]
+        if not princ:
+            raise ErroUsuario("O plano não tem campos para guardar no template")
+        tec = "VMAT" if any(c.e_arco for c in princ) and p.tecnica != "DCA" else ("IMRT" if p.tecnica == "IMRT" else "3D")
+        if p.tecnica == "DCA":
+            raise ErroUsuario("Template de arco conformacional (DCA) ainda não é suportado")
+        alvo = pr.estrutura_alvo
+        d = {"nome": nome, "sitio": sitio or "Clínica", "descricao": descricao or f"Criado do plano {p.rotulo}.",
+             "tecnica": tec, "dose_total": float(pr.dose_total_gy), "fracoes": int(pr.fracoes),
+             "alvo": ["^" + re.escape(alvo) + "$", "^PTV", "^CTV", "^GTV"]}
+        norm = {"metodo": pr.metodo if pr.metodo in ("media_alvo", "isocentro", "maximo", "cobertura") else "media_alvo"}
+        if norm["metodo"] == "cobertura":
+            norm.update(volume_pct=float(getattr(pr, "cobertura_volume_pct", 95) or 95),
+                        dose_pct=float(getattr(pr, "cobertura_dose_pct", 100) or 100))
+        d["normalizacao"] = norm
+        mg = margem if isinstance(margem, dict) else None      # a margem não fica no campo: vem do formulário
+        if tec == "VMAT":
+            c0 = princ[0]
+            d["arcos"] = {"n": len(princ), "inicio": float(c0.gantry), "fim": float(c0.arco_fim), "sentido": c0.sentido,
+                          "colimadores": [float(c.colimador) for c in princ],
+                          "margem_mm": float(mg["x1"]) if isinstance(mg, dict) and "x1" in mg else 5.0}
+        else:
+            d["campos"] = [{"nome": c.nome, "gantry": float(c.gantry), "colimador": float(c.colimador),
+                            **({"mesa": float(c.mesa)} if getattr(c, "mesa", 0) else {}),
+                            **({"peso": float(c.peso)} if tec == "3D" else {})} for c in princ]
+            if isinstance(mg, dict):
+                d["margem"] = {k: float(v) for k, v in mg.items() if k in ("x1", "x2", "y1", "y2")}
+            d["ponto_encontro"] = "fora"
+        if tec != "3D":
+            objs = []
+            for o in objetivos or []:
+                n = str(o.get("estrutura") or "")
+                try:
+                    dose = float(str(o.get("dose_gy")).replace(",", "."))
+                except (TypeError, ValueError):
+                    continue
+                item = {"estrutura": "@alvo" if n == alvo else MP.padroes_do_nome(n), "tipo": o.get("tipo", "max"),
+                        "dose_pct": round(100.0 * dose / pr.dose_total_gy, 2), "peso": float(o.get("peso", 1) or 1)}
+                if str(o.get("volume_pct", "")).strip() not in ("", "None"):
+                    item["volume_pct"] = float(o["volume_pct"])
+                objs.append(item)
+            d["objetivos"] = objs
+            if opcoes:
+                d["opcoes_inverso"] = {k: v for k, v in opcoes.items() if isinstance(v, (int, float, str, bool))}
+        r = MP.salvar(d)
+        self._registrar(f"Template de plano gravado: {r['nome']} ({tec})")
+        return {**r, "tecnica": tec}
 
     def _limitar_pulmao_tangentes(self, md, lim, lado, blind, criar_campos, metodo, norm, info) -> list:
         """Tangentes de mama: fecha as lâminas sobre o pulmão profundo até o pulmão ipsilateral caber no limite

@@ -1,0 +1,13 @@
+id: arranjo_tres
+nome: 3 campos — AP + laterais
+sitio: Geral
+descricao: Um anterior e dois laterais, conformados ao alvo.
+tecnica: 3D
+alvo: ["^PTV", "^CTV", "^GTV"]
+campos:
+  - {nome: AP, gantry: 0}
+  - {nome: LE, gantry: 90}
+  - {nome: LD, gantry: 270}
+margem: {x1: 7, x2: 7, y1: 7, y2: 7}
+ponto_encontro: fora
+normalizacao: {metodo: media_alvo}

@@ -648,6 +648,39 @@ def plano(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     return s.resumo()
 
 
+@app.delete("/api/modelos_plano/{mid}")
+def modelo_plano_apagar(mid: str, u: dict = Depends(usuario)):
+    from tps.planejamento import modelos_plano as MP
+    try:
+        MP.apagar(mid)
+    except ValueError as e:
+        raise ErroUsuario(str(e))
+    auditar(u, "template_apagado", None, modelo=mid)
+    return MP.lista()
+
+
+@app.post("/api/modelos_plano/restaurar")
+def modelos_plano_restaurar(u: dict = Depends(usuario)):
+    from tps.planejamento import modelos_plano as MP
+    n = MP.restaurar_de_fabrica()
+    auditar(u, "templates_restaurados", None, n=n)
+    return MP.lista()
+
+
+@app.post("/api/{sid}/modelo_plano/salvar")
+def modelo_plano_salvar(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
+    s = _s(sid)
+    with TRAVA(sid):
+        try:
+            r = s.modelo_do_plano(str(d.get("nome", "")), str(d.get("sitio", "")), str(d.get("descricao", "")),
+                                  d.get("objetivos"), d.get("opcoes"), d.get("margem"))
+        except ValueError as e:
+            raise ErroUsuario(str(e))
+    auditar(u, "template_gravado", s, modelo=r["id"], tecnica=r["tecnica"])
+    from tps.planejamento import modelos_plano as MP
+    return {"gravado": r, "modelos": MP.lista()}
+
+
 @app.post("/api/{sid}/modelo_plano")
 def aplicar_modelo(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)

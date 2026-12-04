@@ -11,6 +11,8 @@ campos:
   - {nome: TGL, gantry: tangente_lateral}
 margem: {x1: 7, x2: 7, y1: 10, y2: 10}
 flash_mm: 20
+# lado do pulmão: 3 mm em vez dos 7 mm das outras bordas (menos pulmão no campo; a cobertura é normalizada)
+margem_posterior_mm: 3
 ponto_encontro: fora
 # cobertura da mama: 95% do volume com 95% da dose (critério usual de mama; a mediana fica perto de 100%)
 normalizacao: {metodo: cobertura, volume_pct: 95, dose_pct: 95}

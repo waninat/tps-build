@@ -394,13 +394,6 @@
   </div>
   <div class="doca-corpo oculto" id="doca-feixes">
 <div id="sec-campos" class="doca-form">
-    <div class="modelos">
-      <span>Arranjos:</span>
-      <button class="pequeno" data-arranjo="appa">AP/PA</button>
-      <button class="pequeno" data-arranjo="lat">Laterais</button>
-      <button class="pequeno" data-arranjo="caixa">Caixa 4</button>
-      <button class="pequeno" data-arranjo="tres">3 campos</button>
-    </div>
     <details class="sub" id="sec-bolus"><summary>Bolus</summary>
       <div class="linha2">
         <label>Espessura (mm)<input id="bo-esp" type="number" value="5" min="2" max="30"></label>
@@ -506,12 +499,8 @@
       <label>z<input id="p-pz" type="number" value="0"></label>
     </div>
     <button id="b-plano" class="primario" disabled>Criar plano</button>
-    <div class="caixa-import" id="caixa-modelo">
-      <div class="pequeno-txt"><b>Plano a partir de modelo</b> — campos, filtro e normalização do sítio, prontos para revisar
-        (usa o rótulo, a dose e as frações acima; vazio = as do modelo).</div>
-      <div class="linha-inline"><select id="mod-sel"></select><button id="b-modelo" class="pequeno" disabled>Criar</button></div>
-      <div id="mod-desc" class="pequeno-txt"></div>
-    </div>
+    <div class="pequeno-txt"><b>Criar plano</b> pergunta se é do zero (com o alvo, a dose e a normalização acima) ou a partir de um
+      <b>template</b> — os arranjos e os modelos por sítio estão lá, e dá para gravar o plano atual como template novo (3D, IMRT ou VMAT).</div>
     <div class="pequeno-txt">Para outro plano na mesma TC, troque o rótulo e clique em <b>Novo plano</b>; o plano atual continua na sessão (seletor no topo).</div>
     <div id="planos-dicom" class="oculto caixa-import">
       <div class="pequeno-txt"><b>Planos DICOM nesta pasta</b> — importe para editar/recalcular no TPS (a dose

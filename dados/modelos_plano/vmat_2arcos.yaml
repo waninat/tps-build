@@ -1,0 +1,10 @@
+id: vmat_2arcos
+nome: VMAT — 2 arcos completos
+sitio: Geral
+descricao: Dois arcos de 181° a 179° (ida e volta). Os objetivos dos órgãos vêm de "Sugerir objetivos" ou do protocolo.
+tecnica: VMAT
+alvo: ["^PTV", "^CTV", "^GTV"]
+arcos: {n: 2, inicio: 181, fim: 179, sentido: CW, margem_mm: 5}
+normalizacao: {metodo: media_alvo}
+objetivos:
+  - {estrutura: "@alvo", tipo: alvo, dose_pct: 100, peso: 5}

@@ -1,0 +1,12 @@
+id: arranjo_appa
+nome: AP/PA — 2 campos
+sitio: Geral
+descricao: Dois campos opostos anteroposteriores, conformados ao alvo.
+tecnica: 3D
+alvo: ["^PTV", "^CTV", "^GTV"]
+campos:
+  - {nome: AP, gantry: 0}
+  - {nome: PA, gantry: 180}
+margem: {x1: 7, x2: 7, y1: 7, y2: 7}
+ponto_encontro: fora
+normalizacao: {metodo: media_alvo}

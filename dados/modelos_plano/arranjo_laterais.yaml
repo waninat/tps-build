@@ -1,0 +1,12 @@
+id: arranjo_laterais
+nome: Laterais — 2 campos
+sitio: Geral
+descricao: Dois campos laterais opostos, conformados ao alvo.
+tecnica: 3D
+alvo: ["^PTV", "^CTV", "^GTV"]
+campos:
+  - {nome: LE, gantry: 90}
+  - {nome: LD, gantry: 270}
+margem: {x1: 7, x2: 7, y1: 7, y2: 7}
+ponto_encontro: fora
+normalizacao: {metodo: media_alvo}

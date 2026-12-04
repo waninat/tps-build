@@ -137,3 +137,41 @@ def test_estrutura_composta_varias_operacoes_de_uma_vez(cli):
     assert (s.estruturas["anel"].mascara == ptv).all()
     r = c.post(f"/api/{sid}/estrutura", json={"nome": "x", "operacao": "composta", "itens": [{"estrutura": "PTV_fantoma", "op": "sub"}]})
     assert r.status_code == 400 and "primeira" in r.text
+
+
+def test_templates_de_plano_criar_usar_apagar(cli):
+    """Criar plano: do zero ou de template. Os arranjos e modelos viram templates (3D, IMRT, VMAT); dá para apagar
+    (os de fábrica ficam ocultos e voltam em restaurar) e gravar o plano atual como template novo. SRS-PLN-088."""
+    c, sid, _ = cli
+    ms = {m["id"]: m for m in _ok(c.get("/api/modelos_plano"))}
+    assert ms["arranjo_caixa4"]["tecnica"] == "3D" and ms["vmat_2arcos"]["tecnica"] == "VMAT" and ms["imrt_7campos"]["tecnica"] == "IMRT"
+    assert not ms["prostata"]["proprio"]
+    # template 3D de arranjo: 4 campos conformados, com a dose do pedido
+    r = _ok(c.post(f"/api/{sid}/modelo_plano", json={"modelo": "arranjo_caixa4", "rotulo": "TPL3D", "dose_total": 45, "fracoes": 25, "calcular": False}))
+    assert sorted(x["gantry"] for x in r["plano"]["campos"]) == [0, 90, 180, 270] and r["plano"]["prescricao"]["dose_total_gy"] == 45
+    # template VMAT: arcos prontos e objetivo do alvo na dose do plano; não calcula
+    r = _ok(c.post(f"/api/{sid}/modelo_plano", json={"modelo": "vmat_2arcos", "rotulo": "TPLVM", "dose_total": 60, "fracoes": 30}))
+    mi = r["modelo_aplicado"]
+    assert mi["tecnica"] == "VMAT" and len(r["plano"]["campos"]) == 2 and all(x["arco_fim"] is not None for x in r["plano"]["campos"])
+    assert mi["objetivos"] == [{"estrutura": "PTV_fantoma", "tipo": "alvo", "dose_gy": 60.0, "volume_pct": "", "peso": 5}]
+    # grava o plano VMAT atual como template da clínica, com um objetivo de órgão em % da prescrição
+    corpo = next(e["nome"] for e in r["estruturas"] if e["nome"] != "PTV_fantoma")
+    g = _ok(c.post(f"/api/{sid}/modelo_plano/salvar", json={"nome": "Meu VMAT ção", "sitio": "Teste", "objetivos": [
+        {"estrutura": "PTV_fantoma", "tipo": "alvo", "dose_gy": 60, "peso": 5},
+        {"estrutura": corpo, "tipo": "max", "dose_gy": "30", "volume_pct": "", "peso": 2}], "opcoes": {"vm-het": "6"}}))
+    mid = g["gravado"]["id"]
+    assert mid == "meu_vmat_cao" and g["gravado"]["tecnica"] == "VMAT"
+    novo = next(m for m in g["modelos"] if m["id"] == mid)
+    assert novo["proprio"] and novo["tecnica"] == "VMAT"
+    r = _ok(c.post(f"/api/{sid}/modelo_plano", json={"modelo": mid, "rotulo": "TPLVM2", "dose_total": 40, "fracoes": 20}))
+    objs = {o["estrutura"]: o for o in r["modelo_aplicado"]["objetivos"]}
+    assert objs["PTV_fantoma"]["dose_gy"] == 40.0 and objs[corpo]["dose_gy"] == 20.0          # 50% da prescrição
+    assert r["modelo_aplicado"]["opcoes_inverso"] == {"vm-het": "6"}
+    # apagar: o da clínica some de vez; o de fábrica some da lista e volta em restaurar
+    ids = [m["id"] for m in _ok(c.delete(f"/api/modelos_plano/{mid}"))]
+    assert mid not in ids
+    ids = [m["id"] for m in _ok(c.delete("/api/modelos_plano/arranjo_appa"))]
+    assert "arranjo_appa" not in ids and "arranjo_caixa4" in ids
+    assert c.post(f"/api/{sid}/modelo_plano", json={"modelo": "arranjo_appa", "rotulo": "X"}).status_code == 400
+    assert "arranjo_appa" in [m["id"] for m in _ok(c.post("/api/modelos_plano/restaurar", json={}))]
+    assert c.delete("/api/modelos_plano/nao_existe").status_code == 400

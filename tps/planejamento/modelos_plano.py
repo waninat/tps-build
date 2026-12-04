@@ -21,22 +21,96 @@ from tps.planejamento.restricoes import nome_tg263
 PADRAO = Path(__file__).resolve().parents[2] / "dados" / "modelos_plano"
 
 
-def carregar() -> dict[str, dict]:
+def _pasta_clinica() -> Path:
+    return paths.home() / "modelos_plano"
+
+
+def _ocultos() -> list[str]:
+    f = _pasta_clinica() / "_ocultos.yaml"
+    try:
+        return [str(x) for x in (yaml.safe_load(f.read_text(encoding="utf-8")) or [])] if f.exists() else []
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def carregar(com_ocultos: bool = False) -> dict[str, dict]:
     out = {}
-    for pasta in (PADRAO, paths.home() / "modelos_plano"):
+    for pasta in (PADRAO, _pasta_clinica()):
         if not pasta.is_dir():
             continue
         for f in sorted(pasta.glob("*.yaml")):
+            if f.name.startswith("_"):
+                continue
             d = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
-            if d.get("id"):
+            if isinstance(d, dict) and d.get("id"):
                 d["_arquivo"] = str(f)
+                d["_proprio"] = pasta != PADRAO
                 out[d["id"]] = d
+    if not com_ocultos:
+        for k in _ocultos():
+            if k in out and not out[k]["_proprio"]:
+                out.pop(k)
     return out
 
 
 def lista() -> list[dict]:
     return [{"id": k, "nome": v.get("nome", k), "sitio": v.get("sitio", ""), "descricao": v.get("descricao", ""),
-             "dose_total": v.get("dose_total"), "fracoes": v.get("fracoes")} for k, v in carregar().items()]
+             "dose_total": v.get("dose_total"), "fracoes": v.get("fracoes"),
+             "tecnica": str(v.get("tecnica", "3D")).upper(), "proprio": bool(v.get("_proprio"))}
+            for k, v in carregar().items()]
+
+
+def salvar(dados: dict) -> dict:
+    """Grava um template da clínica em <home>/modelos_plano/<id>.yaml. O id vem do nome; um template de fábrica com
+    o mesmo id fica substituído pelo da clínica. SRS-PLN-088."""
+    nome = str(dados.get("nome") or "").strip()
+    if not nome:
+        raise ValueError("Dê um nome ao template")
+    mid = re.sub(r"[^a-z0-9]+", "_", _sem_acento(nome).lower()).strip("_")[:40] or "template"
+    d = {k: v for k, v in dados.items() if not str(k).startswith("_")}
+    d["id"], d["nome"] = mid, nome
+    pasta = _pasta_clinica()
+    pasta.mkdir(parents=True, exist_ok=True)
+    (pasta / f"{mid}.yaml").write_text(yaml.safe_dump(d, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    oc = [k for k in _ocultos() if k != mid]
+    (pasta / "_ocultos.yaml").write_text(yaml.safe_dump(oc), encoding="utf-8")
+    return {"id": mid, "nome": nome}
+
+
+def apagar(mid: str) -> None:
+    """Template da clínica: o arquivo é apagado. Template de fábrica: fica oculto (a lista em _ocultos.yaml); se
+    havia um da clínica por cima de um de fábrica, os dois saem da lista. SRS-PLN-088."""
+    todos = carregar(com_ocultos=True)
+    if mid not in todos:
+        raise ValueError(f"Template {mid} não existe")
+    pasta = _pasta_clinica()
+    pasta.mkdir(parents=True, exist_ok=True)
+    if todos[mid]["_proprio"]:
+        Path(todos[mid]["_arquivo"]).unlink(missing_ok=True)
+    if (PADRAO / f"{mid}.yaml").exists() or any(
+            (yaml.safe_load(f.read_text(encoding="utf-8")) or {}).get("id") == mid for f in PADRAO.glob("*.yaml")):
+        oc = sorted(set(_ocultos()) | {mid})
+        (pasta / "_ocultos.yaml").write_text(yaml.safe_dump(oc), encoding="utf-8")
+
+
+def restaurar_de_fabrica() -> int:
+    """Volta a mostrar os templates de fábrica apagados."""
+    n = len(_ocultos())
+    f = _pasta_clinica() / "_ocultos.yaml"
+    if f.exists():
+        f.unlink()
+    return n
+
+
+def _sem_acento(t: str) -> str:
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn")
+
+
+def padroes_do_nome(nome: str) -> list[str]:
+    """Como um template guarda uma estrutura: o código TG-263, quando o nome tem um, e o próprio nome."""
+    tg = nome_tg263(nome)
+    return ([f"tg:{tg}"] if tg else []) + ["^" + re.escape(nome) + "$"]
 
 
 def achar_estrutura(nomes: list[str], padroes: list[str]) -> str | None:

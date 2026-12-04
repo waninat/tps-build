@@ -151,8 +151,6 @@ async function iniciar() {
   await listarPlanos();
   try {
     E.modelos = await api("GET", "/api/modelos_plano");
-    $("#mod-sel").innerHTML = E.modelos.map(m => `<option value="${m.id}">${m.sitio} · ${m.nome}</option>`).join("");
-    $("#mod-sel").onchange();
   } catch (e) { /* sem modelos */ }
   mostrarIA();
   carregarSitios();
@@ -297,35 +295,6 @@ function ligar() {
     }));
   };
   window.addEventListener("pywebviewready", comJanela); comJanela();
-  $("#mod-sel").onchange = () => {
-    const m = (E.modelos || []).find(x => x.id === $("#mod-sel").value); if (!m) return;
-    $("#mod-desc").textContent = `${m.descricao} Sugestão: ${m.dose_total} Gy / ${m.fracoes} fx.`;
-    $("#p-dose").value = m.dose_total; $("#p-fx").value = m.fracoes;
-  };
-  $("#b-modelo").onclick = () => tentar(async () => {
-    if (E.resumo.plano && E.resumo.plano.rotulo === $("#p-rotulo").value.trim()) {
-      const v = await modal("Novo plano a partir do modelo", `<label>Rótulo do novo plano<input name="rotulo" maxlength="16"></label>`, { ok: "Criar" });
-      if (!v || !v.rotulo.trim()) return;
-      $("#p-rotulo").value = v.rotulo.trim();
-    }
-    E.campoSel = null;
-    const r = await api("POST", `/api/${E.sid}/modelo_plano`, { modelo: $("#mod-sel").value, rotulo: $("#p-rotulo").value,
-      dose_total: +$("#p-dose").value, fracoes: +$("#p-fx").value, calcular: true }, "Criando o plano do modelo e calculando…");
-    atualizar(r); preencherPrescricao(r);
-    const mi = r.modelo_aplicado || {}, op = mi.opcoes || {};
-    if (op.field_in_field) {
-      $("#o-fif-modo").value = ["filtro", "compensador"].includes(op.field_in_field.modo) ? op.field_in_field.modo : "otimizado"; $("#o-fif-modo").onchange();
-      $("#o-fil-niveis").value = (op.field_in_field.niveis || []).join(" "); $("#o-fil-peso").value = op.field_in_field.peso_pct;
-      Array.from($("#o-fil-campos").options).forEach(o => o.selected = (op.field_in_field.campos || []).includes(o.value));
-      $("#o-fil-fino").checked = !!op.field_in_field.ajuste_fino;
-    }
-    E.oarCfg = {};
-    for (const o of ((op.proteger_oars || {}).oars || [])) E.oarCfg[o.estrutura] = { on: true, metrica: o.metrica, valor: o.valor ?? "", vol: o.volume_pct ?? "", prio: o.prioridade };
-    listarOars();
-    const t = mi.tangentes;
-    aviso(`Plano do modelo criado (alvo ${mi.alvo})` + (t ? ` · tangentes ${t.medial}° / ${t.lateral}° (pulmão no campo ${t.fracao_pulmao}%)` : ""), true);
-    if (r.isocentro) irPara(r.isocentro);
-  });
   $("#b-k-op").onclick = () => tentar(async () => {
     const nome = $("#k-est").value, outra = $("#k-outra").value;
     if (!nome || !outra) throw new Error("Escolha as duas estruturas");
@@ -420,7 +389,7 @@ function ligar() {
   $("#b-abrir").onclick = () => tentar(async () => abrirCaso(await api("POST", "/api/caso/abrir", { arquivo: $("#planos-salvos").value }, "Abrindo plano…")));
   $("#maquina").onchange = () => tentar(async () => { if (E.sid) atualizar(await api("POST", `/api/${E.sid}/maquina`, { id: $("#maquina").value })); });
   $("#p-metodo").onchange = mostrarPonto; mostrarPonto();
-  $("#b-plano").onclick = () => tentar(criarPlano);
+  $("#b-plano").onclick = () => tentar(janelaCriarPlano);
   $("#b-iso").onclick = () => tentar(async () => {
     if (!E.cruz) throw new Error("Clique num corte para posicionar a cruz");
     atualizar(await api("POST", `/api/${E.sid}/isocentro`, { xyz: E.cruz, arredondar_mm: +$("#iso-arr").value || 0 }, "Movendo o isocentro…"));
@@ -458,7 +427,6 @@ function ligar() {
     atualizar(await api("DELETE", `/api/${E.sid}/campo/${encodeURIComponent(E.campoSel)}`));
     E.campoSel = null; preencherForm(null);
   });
-  $$("[data-arranjo]").forEach(b => b.onclick = () => tentar(() => arranjo(b.dataset.arranjo)));
   $("#b-calc").onclick = () => tentar(calcular);
   $("#b-aprovar").onclick = () => tentar(async () => {
     const fora = ((E.resumo.resultado || {}).conferencia_um || []).filter(k => !k.ok && !k.compensado);
@@ -642,6 +610,128 @@ async function abrirCaso(r) {
   abaEsquerda(E.resumo.plano ? "campos" : "plano");
 }
 
+async function criarDeTemplate(mid, rotulo, dose, fx) {
+  E.campoSel = null;
+  $("#p-rotulo").value = rotulo; $("#p-dose").value = dose; $("#p-fx").value = fx;
+  const r = await api("POST", `/api/${E.sid}/modelo_plano`, { modelo: mid, rotulo, dose_total: dose, fracoes: fx, calcular: true },
+    "Criando o plano do template…");
+  atualizar(r); preencherPrescricao(r);
+  const mi = r.modelo_aplicado || {}, op = mi.opcoes || {};
+  if (mi.tecnica === "VMAT" || mi.tecnica === "IMRT") {       // plano inverso: feixes prontos, objetivos carregados
+    $("#o-tecnica").value = mi.tecnica; $("#o-tecnica").onchange();
+    if ((mi.objetivos || []).length) { E.objetivos = mi.objetivos; listarObjetivos(); }
+    for (const [k, v] of Object.entries(mi.opcoes_inverso || {})) {
+      const el = document.getElementById(k); if (!el) continue;
+      if (el.type === "checkbox") el.checked = !!v; else el.value = v;
+    }
+    aviso(`Plano ${mi.tecnica} criado do template (alvo ${mi.alvo}): confira os objetivos e clique em Calcular`, true);
+    (mi.avisos || []).forEach(x => aviso(x, true));
+    abaEsquerda("otim");
+    if (r.isocentro) irPara(r.isocentro);
+    return;
+  }
+  if (op.field_in_field) {
+    $("#o-fif-modo").value = ["filtro", "compensador"].includes(op.field_in_field.modo) ? op.field_in_field.modo : "otimizado"; $("#o-fif-modo").onchange();
+    $("#o-fil-niveis").value = (op.field_in_field.niveis || []).join(" "); $("#o-fil-peso").value = op.field_in_field.peso_pct;
+    Array.from($("#o-fil-campos").options).forEach(o => o.selected = (op.field_in_field.campos || []).includes(o.value));
+    $("#o-fil-fino").checked = !!op.field_in_field.ajuste_fino;
+  }
+  E.oarCfg = {};
+  for (const o of ((op.proteger_oars || {}).oars || [])) E.oarCfg[o.estrutura] = { on: true, metrica: o.metrica, valor: o.valor ?? "", vol: o.volume_pct ?? "", prio: o.prioridade };
+  listarOars();
+  const t = mi.tangentes;
+  aviso(`Plano do template criado (alvo ${mi.alvo})` + (t ? ` · tangentes ${t.medial}° / ${t.lateral}° (pulmão no campo ${t.fracao_pulmao}%)` : ""), true);
+  if (r.isocentro) irPara(r.isocentro);
+}
+
+// opções da otimização inversa que um template guarda (ids dos campos do formulário)
+const OPCOES_TEMPLATE = ["vm-setor", "vm-it", "vm-red", "vm-qual", "vm-tempo", "vm-het", "vm-cp", "vm-larg", "im-niveis", "im-ummin", "im-area", "im-it", "im-forma"];
+
+async function janelaCriarPlano() {
+  // Uma entrada só para criar plano: do zero (formulário da Prescrição) ou de um template. Os templates são os de
+  // fábrica (arranjos e modelos por sítio) mais os da clínica; dá para apagar qualquer um e gravar o plano atual.
+  if (!E.sid) throw new Error("Abra um paciente primeiro");
+  const esc = (t) => String(t ?? "").replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  const temPlano = !!(E.resumo && E.resumo.plano);
+  const rotuloLivre = () => {
+    const usados = new Set(((E.resumo.planos || {}).planos || []).map(p => p.rotulo).concat(temPlano ? [E.resumo.plano.rotulo] : []));
+    let r = $("#p-rotulo").value.trim() || "PLANO1";
+    for (let n = 2; usados.has(r) && n < 99; n++) r = `PLANO${n}`;
+    return r;
+  };
+  let filtro = "todos", escolhido = null, acao = null;
+  const pr = modal("Criar plano", `<div class="cp">
+    <div class="cp-modos"><button id="cp-zero" class="cp-modo"><b>Criar do zero</b><span>plano vazio com o alvo, a dose e a normalização da aba Prescrição; os campos você cria depois</span></button>
+      <button id="cp-tpl" class="cp-modo"><b>Puxar template</b><span>arranjos prontos e modelos por sítio — 2D/3D, IMRT ou VMAT</span></button></div>
+    <div id="cp-templates" class="oculto">
+      <div class="cp-filtros">${[["todos", "Todos"], ["3D", "2D / 3D"], ["IMRT", "IMRT"], ["VMAT", "VMAT"]].map(([v, t]) => `<button class="pequeno" data-cpf="${v}">${t}</button>`).join("")}
+        <span class="cp-esp"></span><button class="pequeno" id="cp-salvar" ${temPlano ? "" : "disabled"} title="grava o plano que está aberto (técnica, feixes, dose, normalização e, nos inversos, os objetivos) como template da clínica">＋ Novo template do plano atual…</button>
+        <button class="pequeno" id="cp-restaurar" title="volta a mostrar os templates de fábrica que foram apagados">Restaurar os de fábrica</button></div>
+      <div id="cp-lista" class="cp-lista"></div>
+      <div id="cp-usar" class="cp-usar oculto"><b id="cp-usar-nome"></b>
+        <label>Rótulo<input id="cp-rot" maxlength="16"></label><label>Dose (Gy)<input id="cp-dose" type="number" step="0.1"></label>
+        <label>Frações<input id="cp-fx" type="number"></label><button id="cp-criar" class="primario">Criar plano</button></div>
+      <div id="cp-msg" class="pequeno-txt"></div>
+    </div></div>`, { ok: "Fechar", cancelar: false });
+  pr.catch(() => {});
+  const fechar = () => $("#modal-ok").click();
+  const listar = () => {
+    const ms = (E.modelos || []).filter(m => filtro === "todos" || m.tecnica === filtro);
+    $$("[data-cpf]").forEach(b => b.classList.toggle("ativo", b.dataset.cpf === filtro));
+    $("#cp-lista").innerHTML = ms.map(m => `<div class="cp-item${escolhido === m.id ? " sel" : ""}" data-cpm="${esc(m.id)}">
+      <span class="cp-tec cp-${m.tecnica}">${m.tecnica === "3D" ? "2D/3D" : m.tecnica}</span>
+      <span class="cp-txt"><b>${esc(m.nome)}</b> <i>${esc(m.sitio)}${m.proprio ? " · da clínica" : ""}</i><br><span class="pequeno-txt">${esc(m.descricao)}${m.dose_total ? ` Sugestão: ${m.dose_total} Gy / ${m.fracoes} fx.` : ""}</span></span>
+      <button class="pequeno perigo" data-cpdel="${esc(m.id)}" title="apagar este template">Apagar</button></div>`).join("")
+      || `<div class="pequeno-txt">Nenhum template desta técnica. Monte um plano e use “Novo template do plano atual”.</div>`;
+    $$("[data-cpm]").forEach(d => d.onclick = (ev) => {
+      if (ev.target.closest("[data-cpdel]")) return;
+      escolhido = d.dataset.cpm; const m = E.modelos.find(x => x.id === escolhido);
+      $("#cp-usar").classList.remove("oculto"); $("#cp-usar-nome").textContent = m.nome;
+      $("#cp-rot").value = rotuloLivre(); $("#cp-dose").value = m.dose_total || $("#p-dose").value; $("#cp-fx").value = m.fracoes || $("#p-fx").value;
+      listar();
+    });
+    $$("[data-cpdel]").forEach(b => b.onclick = () => tentar(async () => {
+      const m = E.modelos.find(x => x.id === b.dataset.cpdel);
+      if (!confirm(`Apagar o template “${m.nome}”?` + (m.proprio ? "" : "\n(É de fábrica: sai da lista e pode voltar em “Restaurar os de fábrica”.)"))) return;
+      E.modelos = await api("DELETE", `/api/modelos_plano/${encodeURIComponent(m.id)}`);
+      if (escolhido === m.id) { escolhido = null; $("#cp-usar").classList.add("oculto"); }
+      listar();
+    }));
+  };
+  $("#cp-zero").onclick = () => { acao = "zero"; fechar(); };
+  $("#cp-tpl").onclick = () => { $("#cp-templates").classList.remove("oculto"); $$(".cp-modo").forEach(b => b.classList.toggle("ativo", b.id === "cp-tpl")); listar(); };
+  $$("[data-cpf]").forEach(b => b.onclick = () => { filtro = b.dataset.cpf; listar(); });
+  $("#cp-restaurar").onclick = () => tentar(async () => { E.modelos = await api("POST", "/api/modelos_plano/restaurar", {}); listar(); });
+  $("#cp-salvar").onclick = () => { acao = "salvar"; fechar(); };
+  $("#cp-criar").onclick = () => {
+    if (!$("#cp-rot").value.trim()) { $("#cp-msg").textContent = "Dê um rótulo ao plano."; return; }
+    acao = { mid: escolhido, rotulo: $("#cp-rot").value.trim(), dose: +$("#cp-dose").value, fx: +$("#cp-fx").value }; fechar();
+  };
+  $("#modal-corpo").onkeydown = null;
+  await pr;
+  if (acao === "zero") return criarPlano();
+  if (acao === "salvar") return salvarTemplate();
+  if (acao && acao.mid) return criarDeTemplate(acao.mid, acao.rotulo, acao.dose, acao.fx);
+}
+
+async function salvarTemplate() {
+  const p = E.resumo && E.resumo.plano;
+  if (!p) throw new Error("Abra ou monte um plano primeiro");
+  const v = await modal("Novo template do plano atual", `<p class="pequeno-txt">Guarda a técnica, os feixes (campos ou arcos), a dose, as frações, a normalização e — em IMRT/VMAT — os
+      objetivos (em % da prescrição, pelas estruturas com nome padrão) e as opções da otimização. Fica na lista de templates deste computador.</p>
+    <label>Nome do template<input name="nome" maxlength="60" placeholder="ex.: Próstata VMAT 60 Gy / 20 fx"></label>
+    <label>Sítio<input name="sitio" maxlength="30" placeholder="ex.: Pelve"></label>
+    <label>Descrição<input name="descricao" maxlength="160"></label>`, { ok: "Gravar" });
+  if (!v || !v.nome.trim()) return;
+  const opcoes = {};
+  for (const k of OPCOES_TEMPLATE) { const el = document.getElementById(k); if (el) opcoes[k] = el.type === "checkbox" ? el.checked : el.value; }
+  const mg = {}; for (const k of ["x1", "x2", "y1", "y2"]) { const el = document.getElementById(`c-${k}m`); if (el && el.value !== "") mg[k] = +el.value; }
+  const r = await api("POST", `/api/${E.sid}/modelo_plano/salvar`, { nome: v.nome.trim(), sitio: v.sitio.trim(), descricao: v.descricao.trim(),
+    objetivos: E.objetivos || [], opcoes, margem: Object.keys(mg).length === 4 ? mg : null });
+  E.modelos = r.modelos;
+  aviso(`Template “${r.gravado.nome}” gravado (${r.gravado.tecnica === "3D" ? "2D/3D" : r.gravado.tecnica})`, true);
+}
+
 async function criarPlano() {
   const n = normalizacaoDoForm();
   if (E.resumo.plano && E.resumo.plano.rotulo === $("#p-rotulo").value.trim()) {
@@ -686,7 +776,6 @@ function atualizar(r) {
   for (const sel of ["#ne-a", "#ne-b"]) { const atual = $(sel).value; $(sel).innerHTML = alvos.map(n => `<option>${n}</option>`).join(""); if (alvos.includes(atual)) $(sel).value = atual; }
   $("#b-nova-est").disabled = !r.estruturas.length;
   { const atual = $("#k-outra").value; $("#k-outra").innerHTML = alvos.map(n => `<option>${n}</option>`).join(""); if (alvos.includes(atual)) $("#k-outra").value = atual; }
-  $("#b-modelo").disabled = !E.sid || r.tipo !== "ct";
   listarOars();
   const dens = (p && p.densidades) || {};
   const aprovEst = new Set((r.estruturas_aprovadas && r.estruturas_aprovadas.nomes) || []);
@@ -787,7 +876,6 @@ function atualizar(r) {
     $("#tab-cmp tbody").innerHTML = Object.entries(cmp.estatisticas).map(([n, q]) =>
       `<tr><td>${n}</td><td>${f1(q.Dmean_ref, 2)}</td><td>${f1(q.Dmean_tps, 2)}</td><td class="${Math.abs(q.dif_pct) > 3 ? "avisotxt" : ""}">${q.dif_pct > 0 ? "+" : ""}${f1(q.dif_pct, 1)}%</td></tr>`).join("");
   }
-  $$("[data-arranjo]").forEach(b => b.disabled = !temPlano || aprovado);
   $("#b-ponto").disabled = !temPlano; $("#b-bolus").disabled = !temPlano || aprovado;
   $("#bo-campos").innerHTML = p ? p.campos.filter(c => !c.campo_pai).map(c => `<option>${c.nome}</option>`).join("") : "";
   $("#lista-bolus").innerHTML = p ? p.bolus.map(b => `<li>${b.nome} · ${b.volume_cc} cc · ${b.campos.join(", ")}
@@ -933,7 +1021,7 @@ async function salvarCampo() {
 async function aplicarATodos() {
   const p = E.resumo && E.resumo.plano;
   const estaticos = p ? p.campos.filter(c => !c.campo_pai && c.arco_fim == null) : [];
-  if (!estaticos.length) throw new Error("Crie os campos primeiro (ex.: arranjo Caixa 4)");
+  if (!estaticos.length) throw new Error("Crie os campos primeiro (ex.: Criar plano › template Caixa — 4 campos)");
   const sp = specDoForm();
   delete sp.nome; delete sp.nome_antigo; delete sp.gantry; delete sp.colimador; delete sp.mesa; delete sp.peso;
   const bl = (sp.blindagens || []).map(b => `${b.nome} (${b.margem} mm)`).join(", ");
@@ -944,19 +1032,6 @@ async function aplicarATodos() {
   const a = r.ajuste_todos;
   aviso(`Ajustados: ${a.campos.join(", ")}` + (a.erros.length ? ` · falhou: ${a.erros.join("; ")}` : ""), !a.erros.length);
   (a.avisos || []).slice(0, 6).forEach(x => aviso(x, true));
-}
-
-async function arranjo(tipo) {
-  const angulos = { appa: [0, 180], lat: [90, 270], caixa: [0, 90, 180, 270], tres: [0, 90, 270] }[tipo];
-  const p = E.resumo.plano;
-  for (const c of p.campos.filter(c => !c.campo_pai)) await api("DELETE", `/api/${E.sid}/campo/${encodeURIComponent(c.nome)}`);
-  E.campoSel = null;
-  let r;
-  for (const g of angulos) {
-    const s = specDoForm({ nome: undefined, gantry: g, colimador: 0 }); delete s.nome_antigo;
-    r = await api("POST", `/api/${E.sid}/campo`, s, `Ajustando campos (${g}°)…`);
-  }
-  atualizar(r);
 }
 
 async function calcular() {

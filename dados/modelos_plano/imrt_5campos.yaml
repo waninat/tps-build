@@ -1,0 +1,16 @@
+id: imrt_5campos
+nome: IMRT — 5 campos
+sitio: Geral
+descricao: 5 campos coplanares igualmente espaçados. Os objetivos dos órgãos vêm de "Sugerir objetivos" ou do protocolo.
+tecnica: IMRT
+alvo: ["^PTV", "^CTV", "^GTV"]
+campos:
+  - {nome: G000, gantry: 0}
+  - {nome: G072, gantry: 72}
+  - {nome: G144, gantry: 144}
+  - {nome: G216, gantry: 216}
+  - {nome: G288, gantry: 288}
+margem: {x1: 5, x2: 5, y1: 5, y2: 5}
+normalizacao: {metodo: media_alvo}
+objetivos:
+  - {estrutura: "@alvo", tipo: alvo, dose_pct: 100, peso: 5}

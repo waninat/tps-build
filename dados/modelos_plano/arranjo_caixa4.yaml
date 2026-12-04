@@ -1,0 +1,14 @@
+id: arranjo_caixa4
+nome: Caixa — 4 campos
+sitio: Geral
+descricao: Box de quatro campos, conformados ao alvo.
+tecnica: 3D
+alvo: ["^PTV", "^CTV", "^GTV"]
+campos:
+  - {nome: AP, gantry: 0}
+  - {nome: LE, gantry: 90}
+  - {nome: PA, gantry: 180}
+  - {nome: LD, gantry: 270}
+margem: {x1: 7, x2: 7, y1: 7, y2: 7}
+ponto_encontro: fora
+normalizacao: {metodo: media_alvo}

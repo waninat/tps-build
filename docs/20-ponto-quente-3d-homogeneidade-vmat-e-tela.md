@@ -196,3 +196,20 @@ Dice 0,977; 1505 cc contra 1490 cc.
 Mama, sexta passada (z=−79, −73 e 68): abaixo do peitoral a região é o limite inteiro (sem teto de profundidade);
 a sombra do músculo se estende ao longo da parede caindo 0,3 mm/mm (até 40 mm), o que fecha o bolso fundo no canto
 póstero-lateral dos cortes superiores; na ponta superior o limite posterior recua mais 3 mm.
+
+## Criar plano: do zero ou de template
+
+Os botões de arranjo (AP/PA, laterais, caixa, 3 campos) e a caixa "Plano a partir de modelo" saíram da tela. O
+botão **Criar plano** abre uma janela com duas saídas: *Criar do zero* (o plano vazio de sempre) e *Puxar
+template*. Template = arquivo YAML: os de fábrica em `dados/modelos_plano/` (arranjos gerais, modelos por sítio,
+`vmat_2arcos`, `imrt_5campos`, `imrt_7campos`) e os da clínica em `<dados>/modelos_plano/`.
+
+- `tecnica: 3D | IMRT | VMAT`. Em IMRT/VMAT o template cria os feixes (`campos` ou `arcos`) e devolve os
+  `objetivos` (estrutura por TG-263 ou nome, dose em % da prescrição; `@alvo` = o alvo do plano) e as
+  `opcoes_inverso`; a otimização fica para o *Calcular*.
+- **Novo template do plano atual** (`POST /api/{sid}/modelo_plano/salvar`, `Sessao.modelo_do_plano`): técnica,
+  feixes, dose/frações, normalização, objetivos e opções.
+- **Apagar** (`DELETE /api/modelos_plano/{id}`): o da clínica é apagado; o de fábrica fica oculto
+  (`_ocultos.yaml`) e volta em *Restaurar os de fábrica* (`POST /api/modelos_plano/restaurar`).
+- Mama 3D: `margem_posterior_mm: 3` (lado do pulmão) — pulmão ipsilateral V8Gy 22,9 → 19,8% no caso de teste, com
+  a mesma cobertura; continua acima de 15%: duas tangentes não cumprem esse limite nessa anatomia.
