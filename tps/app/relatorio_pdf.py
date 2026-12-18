@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import io
+import re
 
 import matplotlib
 
@@ -13,8 +14,8 @@ from reportlab.lib import colors  # noqa: E402
 from reportlab.lib.pagesizes import A4  # noqa: E402
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet  # noqa: E402
 from reportlab.lib.units import mm  # noqa: E402
-from reportlab.platypus import (Image, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table,  # noqa: E402
-                                TableStyle)
+from reportlab.platypus import (Image, KeepInFrame, KeepTogether, Paragraph, SimpleDocTemplate, Spacer,  # noqa: E402
+                                Table, TableStyle)
 
 from tps.version import __version__  # noqa: E402
 
@@ -78,18 +79,20 @@ def _fig_axial(s) -> bytes:
     return buf.getvalue()
 
 
-def _fig_dvh(s) -> bytes:
-    fig, ax = plt.subplots(figsize=(6.2, 3.2), dpi=150)
+def _fig_dvh(s, compacto: bool = False) -> bytes:
+    fig, ax = plt.subplots(figsize=(4.6, 3.15) if compacto else (6.2, 3.2), dpi=170 if compacto else 150)
     for n, h in s.resultado["dvh"].items():
         if "dose_gy" in h:
             ax.plot(h["dose_gy"], h["volume_pct"], color=np.array(s.estruturas[n].cor) / 255, label=n, lw=1.3)
-    ax.axvline(s.plano.prescricao.dose_total_gy, color="gray", ls=":", lw=0.8)
+    for _n, d_nv in (alvos_com_dose(s) or [(None, s.plano.prescricao.dose_total_gy)]):      # prescrição de cada alvo
+        ax.axvline(d_nv, color="gray", ls=":", lw=0.8)
     ax.set_xlabel("Dose (Gy)", fontsize=8)
     ax.set_ylabel("Volume (%)", fontsize=8)
     ax.set_ylim(0, 102)
     ax.grid(alpha=0.3)
-    ax.legend(fontsize=6, ncol=3)
-    ax.tick_params(labelsize=7)
+    ax.legend(fontsize=5 if compacto else 6, ncol=2 if compacto else 3, handlelength=1.2, columnspacing=0.8,
+              labelspacing=0.2)
+    ax.tick_params(labelsize=6 if compacto else 7)
     buf = io.BytesIO()
     fig.tight_layout()
     fig.savefig(buf, format="png")
@@ -173,15 +176,6 @@ def relatorio_pdf(s, usuario: dict | None = None) -> bytes:
     t = Table(linhas, repeatRows=1)
     t.setStyle(estilo_tab)
     el.append(t)
-    if r.get("conferencia_um"):
-        el.append(Paragraph("Conferência independente de UM (tabelas TMR/Sc/Sp/OAR)", sub))
-        lin = [["Campo", "Motor (cGy/UM)", "Tabela (cGy/UM)", "Diferença", "Situação"]]
-        for k in r["conferencia_um"]:
-            lin.append([k["campo"], f"{k['motor_cgy_um']:.4f}", f"{k['tabela_cgy_um']:.4f}", f"{k['dif_pct']:+.2f}%",
-                        "dentro de 3%" if k["ok"] else "FORA DA TOLERÂNCIA"])
-        t = Table(lin, repeatRows=1)
-        t.setStyle(estilo_tab)
-        el.append(t)
     if s.dose_atualizada:
         centro = None
         alvo_n = pr.estrutura_alvo
@@ -190,15 +184,27 @@ def relatorio_pdf(s, usuario: dict | None = None) -> bytes:
                 centro = s.info_estrutura(alvo_n)["centro_mm"]
             except Exception:  # noqa: BLE001
                 centro = None
-        el.append(KeepTogether([Paragraph(f"Distribuição de dose — cortes no centro do {alvo_n or 'isocentro'}", sub),
-                                Image(io.BytesIO(_fig_tres_vistas(s, centro)), 180 * mm, 67 * mm)]))
+        nv = alvos_com_dose(s)
+        tit = ("Distribuição de dose — isodose de prescrição" + (f" ({nv[0][1]:g} Gy em {nv[0][0]})" if len(nv) == 1 else
+               " de cada alvo (" + "; ".join(f"{n}: {d:g} Gy" for n, d in nv) + ")" if nv else ""))
+        el.append(KeepTogether([Paragraph(tit, sub), Image(io.BytesIO(_fig_tres_vistas(s, centro if len(nv) <= 1 else None)),
+                                                           180 * mm, 67 * mm)]))
         el.append(KeepTogether([Paragraph("Histograma dose-volume", sub), Image(io.BytesIO(_fig_dvh(s)), 150 * mm, 77 * mm)]))
-        lin = [["Estrutura", "Volume (cc)", "Dmin", "Dmédia", "Dmax", "D98", "D95", "D2"]]
-        for n, h in r["dvh"].items():
-            lin.append([n, _f(h.get("volume_cc")), *(_f(h.get(k), 2) for k in ("Dmin", "Dmean", "Dmax", "D98", "D95", "D2"))])
-        t = Table(lin, repeatRows=1)
-        t.setStyle(estilo_tab)
-        el.append(t)
+        # a tabela de dose por estrutura saiu: as restrições abaixo já trazem o que se confere em cada uma; do alvo
+        # ficam os números de cobertura
+        alvos_t = [n for n, _ in nv] or ([alvo_n] if alvo_n else [])
+        lin = [["Alvo", "Prescrição", "Volume (cc)", "Dmin", "D98", "D95", "Dmédia", "D2", "Dmax"]]
+        doses_nv = dict(nv)
+        for n in alvos_t:
+            h = r["dvh"].get(n)
+            if h:
+                lin.append([n, f"{doses_nv.get(n, pr.dose_total_gy):g} Gy", _f(h.get("volume_cc")),
+                            *(_f(h.get(k), 2) for k in ("Dmin", "D98", "D95", "Dmean", "D2", "Dmax"))])
+        if len(lin) > 1:
+            el.append(Paragraph("Cobertura dos alvos (Gy)", sub))
+            t = Table(lin, repeatRows=1)
+            t.setStyle(estilo_tab)
+            el.append(t)
         rr = r.get("restricoes") or {}
         if rr.get("resultados"):
             el.append(Paragraph(f"Restrições de dose — {rr.get('protocolo', '')}", sub))
@@ -209,7 +215,7 @@ def relatorio_pdf(s, usuario: dict | None = None) -> bytes:
                 sit = "ok" if q["ok"] else ("NÃO CUMPRE" if q["tipo"] == "limite" else "acima do objetivo")
                 lin.append([q["estrutura"][:22], q["tg263"], q["metrica"], f"{q['op']} {q['limite']:g} {q['unidade']}",
                             f"{q['valor']:.2f}", q["tipo"], sit, Paragraph(f"<font size=6>{q['fonte']}</font>", normal)])
-            t = Table(lin, repeatRows=1, colWidths=[30 * mm, 22 * mm, 18 * mm, 28 * mm, 14 * mm, 14 * mm, 24 * mm, 30 * mm])
+            t = Table(lin, repeatRows=1, colWidths=[30 * mm, 18 * mm, 16 * mm, 38 * mm, 14 * mm, 14 * mm, 24 * mm, 26 * mm])
             t.setStyle(estilo_tab)
             el.append(t)
         pts = [x for x in (s.resumo()["plano"]["pontos"] or [])]
@@ -222,26 +228,6 @@ def relatorio_pdf(s, usuario: dict | None = None) -> bytes:
             t = Table(lin, repeatRows=1)
             t.setStyle(estilo_tab)
             el.append(t)
-    el.append(Paragraph("Aprovação", sub))
-    ae = getattr(s, "estruturas_aprovadas", None)
-    el.append(Paragraph(f"Estruturas aprovadas por <b>{ae.get('por')}</b>"
-                        f"{' (' + ae['papel'] + ')' if ae.get('papel') else ''} em {ae.get('quando')}" if ae else
-                        "Estruturas: <font color='#b06000'>sem aprovação registrada</font>", normal))
-    ap = p.aprovacao
-    el.append(Paragraph(f"Aprovado por <b>{ap['usuario']}</b> ({ap['papel']}) em {ap['quando']}<br/>"
-                        f"<font size=7>hash do plano: {ap['hash']}</font>" if ap else
-                        "<font color='#b00020'><b>PLANO NÃO APROVADO</b></font>", normal))
-    ju = (ap or {}).get("conferencia_um_justificativa")
-    if ju:
-        campos_ju = ", ".join(f"{x['campo']} {x['dif_pct']:+.1f}%" for x in ju["campos"])
-        el.append(Paragraph("<font color='#b06000'><b>Aprovado com conferência independente de UM fora da "
-                            f"tolerância</b> ({campos_ju}) — justificativa de {ju['usuario']}: "
-                            f"{ju['justificativa']}</font>", normal))
-    jc = (ap or {}).get("checklist_justificativa")
-    if jc:
-        el.append(Paragraph("<font color='#b06000'><b>Aprovado com pendências no checklist</b> ("
-                            f"{', '.join(jc['itens'])}) — justificativa de {jc['usuario']}: {jc['justificativa']}</font>",
-                            normal))
     try:
         from tps.app.checklist import checklist
         chk = checklist(s) if s.dose_atualizada else []
@@ -273,9 +259,46 @@ def relatorio_pdf(s, usuario: dict | None = None) -> bytes:
             t = Table(lin, repeatRows=1, colWidths=[90 * mm, 35 * mm, 45 * mm, 10 * mm])
             t.setStyle(estilo_tab)
             el.append(t)
+    if r.get("conferencia_um"):
+        el.append(Paragraph("Conferência independente de UM (tabelas TMR/Sc/Sp/OAR)", sub))
+        el.append(Paragraph("<font size=7>Segunda conta, sem o motor de dose: dose por UM num ponto pelas tabelas medidas "
+                            "(TMR, Sc, Sp, razão fora do eixo), com quadrado equivalente da abertura, profundidade "
+                            "radiológica pela TC e soma de Clarkson por segmento em IMRT/VMAT. Tolerância 3% por campo "
+                            "(5% no ponto composto de IMRT/VMAT).</font>", normal))
+        lin = [["Campo", "Motor (cGy/UM)", "Tabela (cGy/UM)", "Diferença", "Situação"]]
+        for k in r["conferencia_um"]:
+            lin.append([k["campo"], f"{k['motor_cgy_um']:.4f}", f"{k['tabela_cgy_um']:.4f}", f"{k['dif_pct']:+.2f}%",
+                        "dentro de 3%" if k["ok"] else "FORA DA TOLERÂNCIA"])
+        t = Table(lin, repeatRows=1)
+        t.setStyle(estilo_tab)
+        el.append(t)
     if p.historico:
         el.append(Paragraph("Histórico: " + " · ".join(f"{h['evento']} {h.get('usuario', '')} {h.get('quando', '')}"
                                                        for h in p.historico), normal))
+    el.append(Paragraph("Aprovação", sub))
+    ae = getattr(s, "estruturas_aprovadas", None)
+    el.append(Paragraph(f"Estruturas aprovadas por <b>{ae.get('por')}</b>"
+                        f"{' (' + ae['papel'] + ')' if ae.get('papel') else ''} em {ae.get('quando')}" if ae else
+                        "Estruturas: <font color='#b06000'>sem aprovação registrada</font>", normal))
+    ap = p.aprovacao
+    destaque = ParagraphStyle("ap", parent=normal, fontName="Helvetica-Bold", fontSize=11, leading=14,
+                              backColor=colors.HexColor("#ffe94d"), borderColor=colors.HexColor("#b39b00"),
+                              borderWidth=0.8, borderPadding=6, spaceBefore=6, spaceAfter=8)
+    el.append(Paragraph(f"APROVADO POR {ap['usuario']} ({ap['papel']}) em {ap['quando']}" if ap else
+                        "<font color='#b00020'>PLANO NÃO APROVADO</font>", destaque))
+    if ap:
+        el.append(Paragraph(f"<font size=7>hash do plano: {ap['hash']}</font>", normal))
+    ju = (ap or {}).get("conferencia_um_justificativa")
+    if ju:
+        campos_ju = ", ".join(f"{x['campo']} {x['dif_pct']:+.1f}%" for x in ju["campos"])
+        el.append(Paragraph("<font color='#b06000'><b>Aprovado com conferência independente de UM fora da "
+                            f"tolerância</b> ({campos_ju}) — justificativa de {ju['usuario']}: "
+                            f"{ju['justificativa']}</font>", normal))
+    jc = (ap or {}).get("checklist_justificativa")
+    if jc:
+        el.append(Paragraph("<font color='#b06000'><b>Aprovado com pendências no checklist</b> ("
+                            f"{', '.join(jc['itens'])}) — justificativa de {jc['usuario']}: {jc['justificativa']}</font>",
+                            normal))
     buf = io.BytesIO()
 
     def rodape(canvas, doc):
@@ -290,65 +313,151 @@ def relatorio_pdf(s, usuario: dict | None = None) -> bytes:
 
 
 # ------------------------------------------------------------------ relatório para o médico
+_RE_ALVO = re.compile(r"^z?(PTV|CTV|GTV|ITV)", re.IGNORECASE)
+_RE_NUM = re.compile(r"(\d+(?:[.,]\d+)?)")
+
+
+def alvos_com_dose(s) -> list[tuple[str, float]]:
+    """Os alvos do plano e a dose prescrita em cada um, do maior para o menor nível (no máximo três níveis).
+
+    Fontes, nesta ordem: os objetivos de alvo da otimização; o alvo da prescrição; e os PTV/CTV com a dose no nome
+    (PTV45, PTV_50, PTVPelve45@25). De cada nível de dose fica um alvo — o da prescrição, se for o dele; senão o
+    maior. Serve para os cortes do relatório mostrarem a isodose de prescrição de cada alvo."""
+    p, pr = s.plano, s.plano.prescricao
+    rx = float(pr.dose_total_gy)
+    cand: dict[str, float] = {}
+    for o in (getattr(p, "objetivos_imrt", None) or []):
+        if o.get("tipo") == "alvo" and o.get("estrutura") in s.estruturas:
+            try:
+                cand[o["estrutura"]] = float(o["dose_gy"])
+            except (TypeError, ValueError, KeyError):
+                pass
+    for n, e in s.estruturas.items():
+        if n in cand or not _RE_ALVO.match(n):
+            continue
+        nums = [float(x.replace(",", ".")) for x in _RE_NUM.findall(n.split("@")[0])]
+        nums = [(v / 100.0 if v > 1.5 * rx and v / 100.0 <= 1.3 * rx else v) for v in nums]      # PTV4500 (cGy)
+        nums = [v for v in nums if 0.2 * rx <= v <= 1.3 * rx]
+        if nums:
+            cand[n] = nums[-1]
+    dos_objetivos = {o.get("estrutura") for o in (getattr(p, "objetivos_imrt", None) or []) if o.get("tipo") == "alvo"}
+    if pr.estrutura_alvo and pr.estrutura_alvo in s.estruturas and pr.estrutura_alvo not in dos_objetivos:
+        cand[pr.estrutura_alvo] = rx                      # o alvo da prescrição leva a dose da prescrição
+    niveis: dict[float, str] = {}
+    for n, d in cand.items():
+        if not s.estruturas[n].mascara.any():
+            continue
+        k = round(d, 1)
+        atual = niveis.get(k)
+        if atual is None or n == pr.estrutura_alvo or (atual != pr.estrutura_alvo and
+                                                        s.estruturas[n].mascara.sum() > s.estruturas[atual].mascara.sum()):
+            niveis[k] = n
+    out = sorted(((n, d) for d, n in niveis.items()), key=lambda t: -t[1])[:3]
+    return out
+
+
 def _fig_tres_vistas(s, centro=None) -> bytes:
-    """Axial, coronal e sagital pelo isocentro (ou pelo `centro`, ex.: centro do PTV): CT, contornos, colorwash da
-    dose e isodoses 95/100/105/107%."""
+    """Axial, coronal e sagital com a ISODOSE DE PRESCRIÇÃO. SRS-REL-012.
+
+    Um nível de dose: os três cortes passam pelo centro do alvo e mostram a isodose da dose prescrita (linha grossa),
+    a de 95% dela (tracejada) e a de 107%. Mais de um alvo com doses diferentes: cada corte fica com um alvo — passa
+    pelo centro dele e mostra a prescrição dele —, de modo que o conjunto mostra todos os alvos cobertos (com dois
+    níveis, o axial e o sagital ficam com o de maior dose e o coronal com o outro)."""
     g, p = s.grade, s.plano
     cx, cy, cz = s.ct.axes()
-    iso = np.asarray(centro if centro is not None else (s.isocentro or p.campos[0].isocentro_mm), float)
     rx = p.prescricao.dose_total_gy
-    tot = s.dose_fx * p.prescricao.fracoes / rx * 100 if s.dose_atualizada else None
-    fig, axs = plt.subplots(1, 3, figsize=(10.5, 3.9), dpi=150, gridspec_kw={"width_ratios": [1.2, 1, 1]})
-    niveis = [95, 100, 105, 107]
-    cores = ["#00c8ff", "#ffae00", "#ff2d55", "#ff00c8"]
-    vistas = [("axial", int(np.argmin(np.abs(cz - iso[2]))), int(np.argmin(np.abs(g.z - iso[2])))),
-              ("coronal", int(np.argmin(np.abs(cy - iso[1]))), int(np.argmin(np.abs(g.y - iso[1])))),
-              ("sagital", int(np.argmin(np.abs(cx - iso[0]))), int(np.argmin(np.abs(g.x - iso[0]))))]
-    for ax, (v, kc, kg) in zip(axs, vistas):
+    tot = s.dose_fx * p.prescricao.fracoes if s.dose_atualizada else None          # Gy no tratamento inteiro
+    alvos = alvos_com_dose(s) if tot is not None else []
+    iso0 = np.asarray(centro if centro is not None else (s.isocentro or p.campos[0].isocentro_mm), float)
+
+    def centro_de(nome):
+        m = s.estruturas[nome].mascara
+        kk, jj, ii = np.nonzero(m)
+        return np.array([g.x[ii].mean(), g.y[jj].mean(), g.z[kk].mean()])
+
+    if not alvos:
+        por_vista = [(None, rx, iso0)] * 3
+    elif len(alvos) == 1:
+        c = centro_de(alvos[0][0]) if centro is None else iso0
+        por_vista = [(alvos[0][0], alvos[0][1], c)] * 3
+    elif len(alvos) == 2:
+        por_vista = [(alvos[0][0], alvos[0][1], centro_de(alvos[0][0])), (alvos[1][0], alvos[1][1], centro_de(alvos[1][0])),
+                     (alvos[0][0], alvos[0][1], centro_de(alvos[0][0]))]
+    else:
+        por_vista = [(n, d, centro_de(n)) for n, d in alvos]
+    corpo = s._corpo()
+    kk, jj, ii = np.nonzero(corpo)
+    quadro = [(g.x[ii.min()] - 8, g.x[ii.max()] + 8), (g.y[jj.min()] - 8, g.y[jj.max()] + 8), (g.z[kk.min()], g.z[kk.max()])]
+    if alvos:
+        uni = np.zeros_like(corpo)
+        for n, _d in alvos:
+            uni |= s.estruturas[n].mascara
+        ka = np.nonzero(uni.any(axis=(1, 2)))[0]
+        quadro[2] = (max(quadro[2][0], g.z[ka.min()] - 70), min(quadro[2][1], g.z[ka.max()] + 70))
+    larg = [quadro[0][1] - quadro[0][0], quadro[0][1] - quadro[0][0], quadro[1][1] - quadro[1][0]]
+    fig, axs = plt.subplots(1, 3, figsize=(10.5, 3.9), dpi=170, gridspec_kw={"width_ratios": [max(1.0, w) for w in larg]})
+    cor_rx, cor_95, cor_107, cor_outros = "#ffd400", "#00c8ff", "#ff2d55", "#ffffff"
+    for ax, v, (alvo, dose, c) in zip(axs, ("axial", "coronal", "sagital"), por_vista):
         if v == "axial":
-            img, ext, hh, vv = s.ct.hu[kc], [cx[0], cx[-1], cy[-1], cy[0]], (g.x, g.y), None
+            kc, kg = int(np.argmin(np.abs(cz - c[2]))), int(np.argmin(np.abs(g.z - c[2])))
+            img, ext, hh = s.ct.hu[kc], [cx[0], cx[-1], cy[-1], cy[0]], (g.x, g.y)
             dd = tot[kg] if tot is not None else None
             masc = lambda m: m[kg]  # noqa: E731
-            pi = (iso[0], iso[1])
         elif v == "coronal":
-            img, ext = s.ct.hu[:, kc, :], [cx[0], cx[-1], cz[0], cz[-1]]
-            hh = (g.x, g.z)
+            kc, kg = int(np.argmin(np.abs(cy - c[1]))), int(np.argmin(np.abs(g.y - c[1])))
+            img, ext, hh = s.ct.hu[:, kc, :], [cx[0], cx[-1], cz[0], cz[-1]], (g.x, g.z)
             dd = tot[:, kg, :] if tot is not None else None
             masc = lambda m: m[:, kg, :]  # noqa: E731
-            pi = (iso[0], iso[2])
         else:
-            img, ext = s.ct.hu[:, :, kc], [cy[0], cy[-1], cz[0], cz[-1]]
-            hh = (g.y, g.z)
+            kc, kg = int(np.argmin(np.abs(cx - c[0]))), int(np.argmin(np.abs(g.x - c[0])))
+            img, ext, hh = s.ct.hu[:, :, kc], [cy[0], cy[-1], cz[0], cz[-1]], (g.y, g.z)
             dd = tot[:, :, kg] if tot is not None else None
             masc = lambda m: m[:, :, kg]  # noqa: E731
-            pi = (iso[1], iso[2])
-        origem = "upper" if v == "axial" else "lower"
-        ax.imshow(np.clip(img, -200, 300), cmap="gray", extent=ext, origin=origem if v != "axial" else None,
-                  aspect="equal")
+        ax.imshow(img, cmap="gray", extent=ext, origin=None if v == "axial" else "lower", aspect="equal",
+                  vmin=-200, vmax=300)                              # janela fixa: igual nos três cortes
         if dd is not None:
-            wash = np.ma.masked_less(dd, 50)
-            ax.imshow(wash, cmap="jet", alpha=0.35, vmin=50, vmax=max(110, float(np.nanmax(dd))),
+            wash = np.ma.masked_less(dd, 0.5 * dose)
+            ax.imshow(wash, cmap="jet", alpha=0.25, vmin=0.5 * dose, vmax=max(1.1 * rx, float(np.nanmax(dd))),
                       extent=[hh[0][0], hh[0][-1], hh[1][-1], hh[1][0]] if v == "axial" else
                       [hh[0][0], hh[0][-1], hh[1][0], hh[1][-1]], origin=None if v == "axial" else "lower")
-            ax.contour(hh[0], hh[1], dd, levels=niveis, colors=cores, linewidths=0.9)
+            for n2, d2 in alvos:                                   # prescrição dos outros alvos, fina
+                if abs(d2 - dose) > 1e-6:
+                    ax.contour(hh[0], hh[1], dd, levels=[d2], colors=[cor_outros], linewidths=0.6, linestyles="dotted")
+            ax.contour(hh[0], hh[1], dd, levels=[0.95 * dose], colors=[cor_95], linewidths=0.8, linestyles="dashed")
+            if float(np.nanmax(dd)) > 1.07 * dose and abs(dose - rx) < 1e-6:
+                ax.contour(hh[0], hh[1], dd, levels=[1.07 * dose], colors=[cor_107], linewidths=0.8)
+            ax.contour(hh[0], hh[1], dd, levels=[dose], colors=[cor_rx], linewidths=1.6)
         for n, e in s.estruturas.items():
             if e.tipo.upper() == "EXTERNAL":
                 continue
             m = masc(e.mascara)
             if m.any():
                 ax.contour(hh[0], hh[1], m.astype(float), levels=[0.5], colors=[np.array(e.cor) / 255],
-                           linewidths=0.8)
-        ii = np.asarray(s.isocentro or iso, float)
+                           linewidths=1.3 if n == alvo else 0.7)
+        ii = np.asarray(s.isocentro or iso0, float)
         pis = {"axial": (ii[0], ii[1]), "coronal": (ii[0], ii[2]), "sagital": (ii[1], ii[2])}[v]
         ax.plot(*pis, "r+", ms=8)
-        ax.set_title(v.capitalize(), fontsize=8)
+        ax.set_title(f"{v.capitalize()}" + (f" — {alvo}: {dose:g} Gy" if alvo else f" — {dose:g} Gy"), fontsize=8)
         ax.set_xticks([])
         ax.set_yticks([])
+        # enquadra no paciente (e, em z, nos alvos com folga): o desenho usa a área toda do quadro
+        (x0, x1), (y0, y1), (z0, z1) = quadro
         if v == "axial":
-            ax.set_ylim(ext[2], ext[3])
+            ax.set_xlim(x0, x1)
+            ax.set_ylim(y1, y0)
+        elif v == "coronal":
+            ax.set_xlim(x0, x1)
+            ax.set_ylim(z0, z1)
+        else:
+            ax.set_xlim(y0, y1)
+            ax.set_ylim(z0, z1)
     from matplotlib.lines import Line2D
-    fig.legend([Line2D([0], [0], color=c, lw=1.2) for c in cores], [f"{n}%" for n in niveis], loc="lower center",
-               ncol=4, fontsize=7, frameon=False)
+    itens = [(Line2D([0], [0], color=cor_rx, lw=2.0), "dose de prescrição do alvo do corte (100%)"),
+             (Line2D([0], [0], color=cor_95, lw=1.0, ls="dashed"), "95% dela")]
+    if len(alvos) > 1:
+        itens.append((Line2D([0], [0], color="#888888", lw=0.8, ls="dotted"), "prescrição dos outros alvos"))
+    itens.append((Line2D([0], [0], color=cor_107, lw=1.0), "107%"))
+    fig.legend([i[0] for i in itens], [i[1] for i in itens], loc="lower center", ncol=len(itens), fontsize=7, frameon=False)
     fig.tight_layout(rect=(0, 0.06, 1, 1))
     buf = io.BytesIO()
     fig.savefig(buf, format="png")
@@ -357,15 +466,17 @@ def _fig_tres_vistas(s, centro=None) -> bytes:
 
 
 def relatorio_medico_pdf(s, usuario: dict | None = None) -> bytes:
-    """Resumo para o médico aprovar ou pedir mudanças sem abrir o TPS: 1–2 páginas."""
+    """Resumo para o médico aprovar ou pedir mudanças sem abrir o TPS: sempre uma página."""
     p = s.plano
     if p is None or not s.dose_atualizada:
         raise ValueError("Calcule a dose antes de gerar o relatório para o médico")
     est = getSampleStyleSheet()
-    normal = ParagraphStyle("n", parent=est["Normal"], fontSize=8.5, leading=11)
-    titulo = ParagraphStyle("t", parent=est["Heading1"], fontSize=13, spaceAfter=2)
-    sub = ParagraphStyle("s", parent=est["Heading2"], fontSize=10, spaceBefore=6, spaceAfter=3)
-    estilo_tab = TableStyle([("FONTSIZE", (0, 0), (-1, -1), 7.5), ("GRID", (0, 0), (-1, -1), 0.3, colors.grey),
+    normal = ParagraphStyle("n", parent=est["Normal"], fontSize=8, leading=10)
+    titulo = ParagraphStyle("t", parent=est["Heading1"], fontSize=12, spaceAfter=1, spaceBefore=0)
+    sub = ParagraphStyle("s", parent=est["Heading2"], fontSize=9, spaceBefore=4, spaceAfter=2)
+    estilo_tab = TableStyle([("FONTSIZE", (0, 0), (-1, -1), 6.5), ("LEADING", (0, 0), (-1, -1), 7.5),
+                             ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+                             ("GRID", (0, 0), (-1, -1), 0.3, colors.grey),
                              ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e8edf3")),
                              ("ALIGN", (1, 0), (-1, -1), "CENTER"), ("VALIGN", (0, 0), (-1, -1), "MIDDLE")])
     pr = p.prescricao
@@ -380,33 +491,46 @@ def relatorio_medico_pdf(s, usuario: dict | None = None) -> bytes:
                     f"{'APROVADO pela física' if p.aprovacao else 'em revisão'} · {dt.datetime.now():%d/%m/%Y %H:%M}"
                     f" · TPS {__version__} (não liberado para uso clínico)", normal),
           Spacer(1, 3), Image(io.BytesIO(_fig_tres_vistas(s)), 180 * mm, 67 * mm)]
-    # cobertura do alvo
-    if pr.estrutura_alvo and pr.estrutura_alvo in r["dvh"]:
-        h = r["dvh"][pr.estrutura_alvo]
-        m = s.estruturas[pr.estrutura_alvo].mascara
-        tot = s.dose_fx * pr.fracoes
-        v95 = float((tot[m] >= 0.95 * pr.dose_total_gy).mean() * 100)
-        lin = [["Alvo", "V95%", "D98", "D95", "D50", "D2", "Dmax"],
-               [pr.estrutura_alvo, f"{v95:.1f}%", *(f"{h.get(k, float('nan')):.2f} Gy" for k in ("D98", "D95", "D50", "D2",
-                                                                                                   "Dmax"))]]
+    # cobertura de cada alvo, na dose prescrita nele
+    nv = alvos_com_dose(s) or ([(pr.estrutura_alvo, pr.dose_total_gy)] if pr.estrutura_alvo else [])
+    tot = s.dose_fx * pr.fracoes
+    lin = [["Alvo", "Prescrição", "V95%", "V100%", "D98", "D95", "D50", "D2", "Dmax"]]
+    for n, d in nv:
+        h = r["dvh"].get(n)
+        if not h:
+            continue
+        mk = s.estruturas[n].mascara
+        lin.append([n, f"{d:g} Gy", f"{float((tot[mk] >= 0.95 * d).mean() * 100):.1f}%",
+                    f"{float((tot[mk] >= d).mean() * 100):.1f}%",
+                    *(f"{h.get(k, float('nan')):.2f}" for k in ("D98", "D95", "D50", "D2", "Dmax"))])
+    if len(lin) > 1:
         t = Table(lin)
         t.setStyle(estilo_tab)
-        el += [Paragraph("Cobertura", sub), t]
-    el.append(KeepTogether([Paragraph("Histograma dose-volume", sub), Image(io.BytesIO(_fig_dvh(s)), 160 * mm, 70 * mm)]))
+        el += [Paragraph("Cobertura (doses em Gy; V95% e V100% em relação à prescrição de cada alvo)", sub), t]
     rr = (r.get("restricoes") or {}).get("resultados") or []
     orgaos = [q for q in rr if q.get("tg263") != "alvo"]
+    tab_org = None
     if orgaos:
         lin = [["Órgão", "Métrica", "Limite", "Valor", ""]]
         estilos = list(estilo_tab.getCommands())
         for i, q in enumerate(orgaos, start=1):
-            sit = "OK" if q["ok"] else ("NÃO CUMPRE" if q["tipo"] == "limite" else "acima do objetivo")
+            sit = "OK" if q["ok"] else ("NÃO CUMPRE" if q["tipo"] == "limite" else "acima")
             cor = "#d9f2d9" if q["ok"] else ("#f8d0d0" if q["tipo"] == "limite" else "#fff0c0")
             estilos.append(("BACKGROUND", (4, i), (4, i), colors.HexColor(cor)))
-            lin.append([q["estrutura"][:24], q["metrica"], f"{q['op'].replace('<=', '≤').replace('>=', '≥')} "
-                        f"{q['limite']:g} {q['unidade'] if q['unidade'] != 'Gy' else 'Gy'}", f"{q['valor']:.2f}", sit])
-        t = Table(lin, repeatRows=1, colWidths=[45 * mm, 25 * mm, 35 * mm, 22 * mm, 30 * mm])
-        t.setStyle(TableStyle(estilos))
-        el += [Paragraph("Órgãos de risco", sub), t]
+            lin.append([q["estrutura"][:20], q["metrica"], f"{q['op'].replace('<=', '≤').replace('>=', '≥')} "
+                        f"{q['limite']:g} {q['unidade']}", f"{q['valor']:.2f}", sit])
+        tab_org = Table(lin, repeatRows=1, colWidths=[27 * mm, 15 * mm, 19 * mm, 12 * mm, 15 * mm])
+        tab_org.setStyle(TableStyle(estilos))
+    # DVH e órgãos de risco lado a lado: é o que faz o relatório caber numa página
+    dvh = Image(io.BytesIO(_fig_dvh(s, compacto=True)), 90 * mm, 62 * mm)
+    if tab_org is not None:
+        lado = Table([[[Paragraph("Histograma dose-volume", sub), dvh], [Paragraph("Órgãos de risco", sub), tab_org]]],
+                     colWidths=[91 * mm, 89 * mm])
+        lado.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                                  ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0)]))
+        el.append(lado)
+    else:
+        el += [Paragraph("Histograma dose-volume", sub), dvh]
     try:
         from tps.app.checklist import checklist
         pend = [i for i in checklist(s) if i["estado"] != "ok"]
@@ -416,10 +540,12 @@ def relatorio_medico_pdf(s, usuario: dict | None = None) -> bytes:
         el.append(Paragraph("Pontos de atenção da física", sub))
         for i in pend:
             el.append(Paragraph(f"{'✗' if i['estado'] == 'erro' else '!'} <b>{i['titulo']}</b>: {i['detalhe']}", normal))
-    el += [Spacer(1, 10), Paragraph("Parecer médico", sub),
+    el += [Spacer(1, 5), Paragraph("Parecer médico", sub),
            Paragraph("(  ) Aprovo o plano &nbsp;&nbsp;&nbsp; (  ) Solicito alterações: "
-                     "________________________________________________", normal), Spacer(1, 14),
+                     "________________________________________________", normal), Spacer(1, 10),
            Paragraph("Assinatura / CRM: ______________________________ &nbsp;&nbsp; Data: ____/____/______", normal)]
+    # sempre uma página só: se ainda assim passar (muitos órgãos, muitas pendências), o conteúdo é reduzido para caber
+    el = [KeepInFrame(180 * mm, 268 * mm, el, mode="shrink")]
     buf = io.BytesIO()
 
     def rodape(canvas, doc):
@@ -428,7 +554,7 @@ def relatorio_medico_pdf(s, usuario: dict | None = None) -> bytes:
         canvas.drawString(15 * mm, 8 * mm, f"Relatório para o médico — {p.rotulo} — {s.paciente.get('id', '')}")
         canvas.drawRightString(195 * mm, 8 * mm, f"página {doc.page}")
         canvas.restoreState()
-    SimpleDocTemplate(buf, pagesize=A4, leftMargin=15 * mm, rightMargin=15 * mm, topMargin=12 * mm,
-                      bottomMargin=14 * mm, title=f"Plano {p.rotulo} — médico").build(el, onFirstPage=rodape,
+    SimpleDocTemplate(buf, pagesize=A4, leftMargin=15 * mm, rightMargin=15 * mm, topMargin=11 * mm,
+                      bottomMargin=13 * mm, title=f"Plano {p.rotulo} — médico").build(el, onFirstPage=rodape,
                                                                                     onLaterPages=rodape)
     return buf.getvalue()
