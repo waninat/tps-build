@@ -482,3 +482,20 @@ button.ligado { background: var(--acento2); border-color: var(--acento2); color:
 .wf-mod { font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; background: #37474f; color: #fff; min-width: 34px; text-align: center; }
 .aba-arrastando { opacity: .45; } .aba-alvo { outline: 2px dashed var(--acento, #4a9eff); }
 [draggable="true"].aba, [draggable="true"].aba-e, [draggable="true"].aba-d, [draggable="true"].doca-aba { cursor: grab; }
+
+/* ---- rodada de dezembro: lista de estruturas mais limpa, abas da direita numa linha só, DVH maior */
+label.est-todas { display: flex; flex-direction: row; justify-content: flex-start; align-items: center; gap: 6px; color: var(--texto);
+  padding: 3px 0 4px; border-bottom: 1px solid var(--borda); margin: 6px 0 4px; }
+label.est-todas input { width: auto; margin: 0; flex: none; }
+#lista-estruturas li { flex-wrap: wrap; padding: 3px 2px; border-radius: 4px; }
+#lista-estruturas li:hover { background: rgba(255,255,255,.04); }
+#lista-estruturas .est-nome { font-size: 12.5px; }
+#lista-estruturas input.dens, #lista-estruturas select.dens-modo { display: none; }
+#lista-estruturas li.dens-aberta input.dens, #lista-estruturas li.dens-aberta select.dens-modo { display: inline-block; }
+#lista-estruturas li.dens-aberta input.dens { margin-left: 34px; width: 64px; }
+#lista-estruturas li.dens-aberta select.dens-modo { width: 7.5em; font-size: 11px; }
+#lista-estruturas .b-dens { opacity: .55; font-style: italic; }
+#lista-estruturas .b-dens.ativa { opacity: 1; color: var(--aviso); border-color: var(--aviso); }
+.abas-dir { flex-wrap: nowrap; }
+.aba-d { flex: 1 1 auto; font-size: 10.5px; padding: 5px 2px; white-space: nowrap; letter-spacing: -.1px; }
+#dvh-fixo canvas#dvh { width: 100%; height: auto; }

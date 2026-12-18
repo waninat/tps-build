@@ -57,6 +57,20 @@ Rodar $vpy @("-m", "pip", "install", "torch", "--index-url", $indice) "Instaland
 Rodar $vpy @("-m", "pip", "install", "TotalSegmentator", "rt_utils") "Instalando o TotalSegmentator"
 $exe = Join-Path $venv "Scripts\TotalSegmentator.exe"
 if (-not (Test-Path $exe)) { throw "TotalSegmentator.exe não foi criado" }
+# o PyTorch novo tirou uma função que a versão do timm pedida pela rede ainda usa: a segmentação morria ao abrir.
+# Confere se a rede importa; se não, atualiza o timm (a versão nova funciona com o PyTorch novo e com o antigo).
+$ErrorActionPreference = "Continue"
+& $vpy -c "import timm, nnunetv2" 2>$null
+$importa = ($LASTEXITCODE -eq 0)
+$ErrorActionPreference = "Stop"
+if (-not $importa) {
+    Rodar $vpy @("-m", "pip", "install", "--upgrade", "timm") "Ajustando a versão do timm ao PyTorch instalado"
+    $ErrorActionPreference = "Continue"
+    & $vpy -c "import timm, nnunetv2"
+    $importa = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = "Stop"
+    if (-not $importa) { throw "A rede de segmentação não abre neste Python (timm/PyTorch incompatíveis)" }
+}
 $pesos = Join-Path $venv "Scripts\totalseg_download_weights.exe"
 if (Test-Path $pesos) {
     Write-Host ">> Baixando os pesos da rede (uma vez)"

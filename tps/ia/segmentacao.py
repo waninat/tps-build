@@ -72,6 +72,7 @@ ORGAOS = {
     "mandibula": ("Mandibula", "craniofacial_structures", ["mandible"], (240, 240, 200), None),
 }
 MAX_CLASSES = 8
+MAX_CLASSES_ROTULOS = 40        # no volume de rótulos a memória quase não cresce com o número de classes
 _PULMOES = ["lung_upper_lobe_left", "lung_lower_lobe_left", "lung_upper_lobe_right", "lung_middle_lobe_right",
             "lung_lower_lobe_right"]
 # classes de apoio (tarefa "total"): não viram estrutura; servem ao acabamento do órgão (vizinhos, caixa torácica)
@@ -147,9 +148,11 @@ def estado() -> dict:
 
 
 def _rodar(exe: Path, ent: Path, saida: Path, tarefa: str, classes: list[str], rapido: bool, tempo_max_s: int,
-           dispositivo: str | None) -> Path:
-    cmd = [str(exe), "-i", str(ent), "-o", str(saida), "--output_type", "dicom",
-           "--nr_thr_resamp", "1", "--nr_thr_saving", "1"]        # menos memória ao reamostrar e gravar
+           dispositivo: str | None, rotulos: bool = False) -> Path:
+    """rotulos=True: um único volume de rótulos (NIfTI) em vez do RTSTRUCT — bem menos memória e tempo, e todas as
+    classes numa rodada só."""
+    cmd = [str(exe), "-i", str(ent), "-o", str(saida)] + (["--ml"] if rotulos else ["--output_type", "dicom"]) \
+        + ["--nr_thr_resamp", "1", "--nr_thr_saving", "1"]        # menos memória ao reamostrar e gravar
     if tarefa == "total":
         cmd += ["--roi_subset", *classes]
         if rapido:
@@ -182,15 +185,96 @@ def _rodar(exe: Path, ent: Path, saida: Path, tarefa: str, classes: list[str], r
     if pr.returncode is not None and pr.returncode < 0:
         raise RuntimeError(f"Segmentação automática ({tarefa}) foi encerrada pelo sistema (sinal {-pr.returncode}): "
                            "provável falta de memória — feche outros programas ou segmente menos órgãos por vez")
-    rs = next(iter(sorted(saida.rglob("*.dcm"))), None) if saida.is_dir() else (saida if saida.exists() else None)
+    if rotulos:
+        rs = saida if saida.exists() else next(iter(sorted(saida.parent.glob(saida.name.split(".")[0] + "*.nii*"))), None)
+    else:
+        rs = next(iter(sorted(saida.rglob("*.dcm"))), None) if saida.is_dir() else (saida if saida.exists() else None)
+    if pr.returncode != 0 and "torch.jit" in err and "interface" in err:
+        raise RuntimeError("A segmentação automática instalada não abre: o PyTorch é mais novo do que a rede aceita. "
+                           "Reinstale em Ferramentas > Segmentação automática de órgãos… > Instalar (a instalação "
+                           "nova ajusta as versões)")
     if pr.returncode != 0 or rs is None:
         raise RuntimeError(f"Segmentação automática ({tarefa}) falhou: " + (err or out or "")[-800:])
     return rs
 
 
+def gravar_nifti(arq: Path, hu, x, y, z) -> None:
+    """Grava o volume [nz, ny, nx] (HU) como NIfTI-1 int16, com a posição do paciente (x, y, z em mm, DICOM/LPS,
+    eixos uniformes e crescentes). É a entrada do TotalSegmentator quando o TPS manda o volume já recortado."""
+    import gzip
+    import struct
+
+    import numpy as np
+    nz, ny, nx = hu.shape
+    dx, dy, dz = float(x[1] - x[0]), float(y[1] - y[0]), float(z[1] - z[0])
+    h = bytearray(352)
+    struct.pack_into("<i", h, 0, 348)
+    struct.pack_into("<8h", h, 40, 3, nx, ny, nz, 1, 1, 1, 1)
+    struct.pack_into("<h", h, 70, 4)                    # int16
+    struct.pack_into("<h", h, 72, 16)
+    struct.pack_into("<8f", h, 76, 1.0, dx, dy, dz, 0.0, 0.0, 0.0, 0.0)
+    struct.pack_into("<f", h, 108, 352.0)
+    struct.pack_into("<f", h, 112, 1.0)                 # escala 1, sem deslocamento
+    h[123] = 2                                          # unidades: mm
+    struct.pack_into("<2h", h, 252, 1, 1)               # qform e sform válidos
+    # NIfTI é RAS e o DICOM é LPS: x e y trocam de sinal (giro de 180° em torno de z → quaternion (0, 0, 1))
+    struct.pack_into("<6f", h, 256, 0.0, 0.0, 1.0, -float(x[0]), -float(y[0]), float(z[0]))
+    struct.pack_into("<4f", h, 280, -dx, 0.0, 0.0, -float(x[0]))
+    struct.pack_into("<4f", h, 296, 0.0, -dy, 0.0, -float(y[0]))
+    struct.pack_into("<4f", h, 312, 0.0, 0.0, dz, float(z[0]))
+    h[344:348] = b"n+1\0"
+    dados = np.ascontiguousarray(np.clip(np.rint(hu), -32768, 32767).astype("<i2")).tobytes()
+    with gzip.open(arq, "wb", compresslevel=1) as f:
+        f.write(bytes(h))
+        f.write(dados)
+
+
+def recorte_do_corpo(hu, x, y, corpo=None, margem_mm: float = 20.0):
+    """Fatias (em y e x) da caixa do paciente com margem: tira o ar em volta, que a rede percorreria à toa."""
+    import numpy as np
+    m = corpo if corpo is not None and corpo.shape == hu.shape and corpo.any() else (hu > -300)
+    jj = np.nonzero(m.any(axis=(0, 2)))[0]
+    ii = np.nonzero(m.any(axis=(0, 1)))[0]
+    if not len(jj) or not len(ii):
+        return slice(0, hu.shape[1]), slice(0, hu.shape[2])
+    mj = int(round(margem_mm / abs(float(y[1] - y[0]))))
+    mi = int(round(margem_mm / abs(float(x[1] - x[0]))))
+    return (slice(max(jj[0] - mj, 0), min(jj[-1] + mj + 1, hu.shape[1])),
+            slice(max(ii[0] - mi, 0), min(ii[-1] + mi + 1, hu.shape[2])))
+
+
+def caixa_das_mamas(pulmoes_xyz, x, y, z, recorte_corpo, lateral_mm: float = 90.0, acima_mm: float = 25.0,
+                    abaixo_mm: float = 45.0, atras_mm: float = 30.0):
+    """Fatias (z, y, x) da região das mamas, a partir dos pontos dos contornos dos pulmões: em z, a altura dos
+    pulmões com folga; em x, a largura dos pulmões mais 9 cm de cada lado (a mama deitada cai para o lado); em y,
+    da pele anterior até 3 cm atrás do meio dos pulmões (paciente em decúbito dorsal: anterior = y menor)."""
+    import numpy as np
+    sj, si = recorte_corpo
+    p = np.asarray(pulmoes_xyz, float)
+    if len(p) < 10:
+        return None
+    x0, x1 = p[:, 0].min() - lateral_mm, p[:, 0].max() + lateral_mm
+    z0, z1 = p[:, 2].min() - abaixo_mm, p[:, 2].max() + acima_mm
+    ymeio = 0.5 * (p[:, 1].min() + p[:, 1].max()) + atras_mm
+    ii = np.nonzero((x >= x0) & (x <= x1))[0]
+    kk = np.nonzero((z >= z0) & (z <= z1))[0]
+    jj = np.nonzero(y <= ymeio)[0]
+    if len(ii) < 32 or len(kk) < 8 or len(jj) < 32:
+        return None
+    i0, i1 = max(ii[0], si.start), min(ii[-1] + 1, si.stop)
+    j0, j1 = max(jj[0], sj.start), min(jj[-1] + 1, sj.stop)
+    if i1 - i0 < 32 or j1 - j0 < 32:
+        return None
+    return slice(kk[0], kk[-1] + 1), slice(j0, j1), slice(i0, i1)
+
+
 def segmentar(arquivos_ct: list[Path], orgaos: list[str], rapido: bool = True, tempo_max_s: int = 1800,
-              dispositivo: str | None = None) -> dict[str, list]:
-    """Roda o TotalSegmentator (uma vez por tarefa) e devolve {classe: [polígonos Nx3 em mm]}."""
+              dispositivo: str | None = None, volume: tuple | None = None, corpo=None) -> dict[str, list]:
+    """Roda o TotalSegmentator (uma vez por tarefa) e devolve {classe: [polígonos Nx3 em mm]}.
+
+    volume=(hu [nz, ny, nx], x, y, z): o TPS entrega o volume já lido, recortado na caixa do paciente (corpo, se
+    dado), e recebe um volume de rótulos — é o caminho rápido. Sem volume, ou se a versão instalada não devolver a
+    tabela de rótulos, vale o caminho por DICOM/RTSTRUCT."""
     from tps.dicom_io.rtstruct import read_rtstruct
     from tps.importacao.rtplan import ler_dicom
     exe = executavel()
@@ -210,27 +294,168 @@ def segmentar(arquivos_ct: list[Path], orgaos: list[str], rapido: bool = True, t
     tmp = Path(tempfile.mkdtemp(prefix="tps_ia_"))
     try:
         ent = tmp / "ct"
-        ent.mkdir()
-        for k, f in enumerate(arquivos_ct):         # regrava com preâmbulo e File Meta (o Monaco grava sem)
-            d = ler_dicom(f)
-            fm = d.file_meta
-            fm.MediaStorageSOPClassUID = d.SOPClassUID
-            fm.MediaStorageSOPInstanceUID = d.SOPInstanceUID
-            d.save_as(ent / f"CT{k:04d}.dcm", enforce_file_format=True)
+        feito = {"dicom": False}
+
+        def entrada_dicom() -> Path:
+            if not feito["dicom"]:
+                ent.mkdir()
+                for k, f in enumerate(arquivos_ct):     # regrava com preâmbulo e File Meta (o Monaco grava sem)
+                    d = ler_dicom(f)
+                    fm = d.file_meta
+                    fm.MediaStorageSOPClassUID = d.SOPClassUID
+                    fm.MediaStorageSOPInstanceUID = d.SOPInstanceUID
+                    d.save_as(ent / f"CT{k:04d}.dcm", enforce_file_format=True)
+                feito["dicom"] = True
+            return ent
+
+        ent_rot = None
+        if volume is not None:
+            from tps import raster as _R
+            hu, vx, vy, vz = volume
+            if len(vz) > 1 and _R.uniforme(vx) and _R.uniforme(vy) and _R.uniforme(vz):
+                sj, si = recorte_do_corpo(hu, vx, vy, corpo)
+                ent_rot = tmp / "ct.nii.gz"
+                gravar_nifti(ent_rot, hu[:, sj, si], vx[si], vy[sj], vz)
         out: dict[str, list] = {}
+
+        def entrada_da_tarefa(tarefa: str) -> Path:
+            """A rede das mamas é de alta resolução e, na CPU, é de longe a etapa mais demorada: recebe só a região
+            onde a mama pode estar (metade anterior do tórax, na altura dos pulmões), não a TC inteira."""
+            if ent_rot is None:
+                return entrada_dicom()
+            if tarefa != "breasts":
+                return ent_rot
+            import numpy as np
+            pts = [np.concatenate(out[c]) for c in _PULMOES if out.get(c)]
+            if not pts:
+                return ent_rot
+            p = np.concatenate(pts)
+            caixa = caixa_das_mamas(p, vx, vy, vz, (sj, si))
+            if caixa is None:
+                return ent_rot
+            sk, sj2, si2 = caixa
+            arq = tmp / "ct_mamas.nii.gz"
+            gravar_nifti(arq, hu[sk, sj2, si2], vx[si2], vy[sj2], vz[sk])
+            return arq
+
+        tarefas = dict(sorted(tarefas.items(), key=lambda kv: kv[0] != "total"))     # "total" primeiro
         for tarefa, classes in tarefas.items():
             todas = sorted(classes)
             # a memória do "total" cresce com o número de classes pedidas: em grupos de MAX_CLASSES
             grupos = ([todas[i:i + MAX_CLASSES] for i in range(0, len(todas), MAX_CLASSES)] if tarefa == "total"
                       else [todas])
+            # caminho rápido: volume de rótulos, todas as classes da tarefa de uma vez (até MAX_CLASSES_ROTULOS)
+            pendentes = list(todas)
+            try:
+                lotes = [todas[i:i + MAX_CLASSES_ROTULOS] for i in range(0, len(todas), MAX_CLASSES_ROTULOS)]
+                parcial: dict[str, list] = {}
+                for n, lote in enumerate(lotes):
+                    arq = _rodar(exe, entrada_da_tarefa(tarefa),
+                                 tmp / f"{tarefa}_r{n}.nii.gz", tarefa, lote, rapido, tempo_max_s, dispositivo,
+                                 rotulos=True)
+                    for nome, cont in contornos_de_rotulos(arq, lote).items():
+                        parcial.setdefault(nome, []).extend(cont)
+                for nome, cont in parcial.items():
+                    out.setdefault(nome, []).extend(cont)
+                pendentes = []
+            except FormatoDeRotulos:
+                pass                                      # versão que não grava a tabela de rótulos: caminho antigo
+            if not pendentes:
+                continue
             for n, grupo in enumerate(grupos):
-                rs = _rodar(exe, ent, tmp / f"{tarefa}{n}.dcm", tarefa, grupo, rapido, tempo_max_s, dispositivo)
+                rs = _rodar(exe, entrada_dicom(), tmp / f"{tarefa}{n}.dcm", tarefa, grupo, rapido, tempo_max_s,
+                            dispositivo)
                 for st in read_rtstruct(rs):
                     if st.name in grupo:
                         out.setdefault(st.name, []).extend(st.contours)
         return out
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+class FormatoDeRotulos(RuntimeError):
+    """O volume de rótulos não pôde ser lido (sem tabela de nomes, orientação oblíqua…): usa-se o RTSTRUCT."""
+
+
+def ler_rotulos(arq: Path):
+    """Lê o NIfTI de rótulos do TotalSegmentator sem depender de biblioteca: devolve (vol [nz, ny, nx] com x, y, z
+    crescentes no referencial DICOM do paciente, xs, ys, zs em mm, {número: nome da classe})."""
+    import gzip
+    import re
+    import struct
+
+    import numpy as np
+    bruto = Path(arq).read_bytes()
+    if bruto[:2] == b"\x1f\x8b":
+        bruto = gzip.decompress(bruto)
+    if len(bruto) < 352 or struct.unpack("<i", bruto[:4])[0] != 348:
+        raise FormatoDeRotulos("não é NIfTI-1 (little-endian)")
+    dim = struct.unpack("<8h", bruto[40:56])
+    tipo, = struct.unpack("<h", bruto[70:72])
+    desloc = int(struct.unpack("<f", bruto[108:112])[0])
+    sform, = struct.unpack("<h", bruto[254:256])
+    if dim[0] < 3 or sform <= 0:
+        raise FormatoDeRotulos("NIfTI sem matriz de posição (sform)")
+    A = np.array([struct.unpack("<4f", bruto[280 + 16 * k:296 + 16 * k]) for k in range(3)], float)
+    R = A[:, :3]
+    fora = R - np.diag(np.diag(R))
+    if np.abs(fora).max() > 1e-3 * np.abs(np.diag(R)).min():
+        raise FormatoDeRotulos("volume de rótulos com orientação oblíqua")
+    tipos = {2: np.uint8, 4: np.int16, 8: np.int32, 256: np.int8, 512: np.uint16, 768: np.uint32}
+    if tipo not in tipos:
+        raise FormatoDeRotulos(f"tipo de dado {tipo} inesperado no volume de rótulos")
+    nx, ny, nz = dim[1:4]
+    n = nx * ny * nz
+    vol = np.frombuffer(bruto, dtype=np.dtype(tipos[tipo]).newbyteorder("<"), count=n, offset=desloc)
+    vol = vol.reshape((nz, ny, nx))                    # NIfTI: i varia mais rápido
+    # NIfTI é RAS (x para a esquerda do paciente negativo); DICOM é LPS: x e y trocam de sinal
+    eixos = []
+    for k, (num, sinal) in enumerate(((nx, -1.0), (ny, -1.0), (nz, 1.0))):
+        c = sinal * (A[k, 3] + A[k, k] * np.arange(num))
+        eixos.append(c)
+    xs, ys, zs = eixos
+    if xs[-1] < xs[0]:
+        vol, xs = vol[:, :, ::-1], xs[::-1]
+    if ys[-1] < ys[0]:
+        vol, ys = vol[:, ::-1, :], ys[::-1]
+    if zs[-1] < zs[0]:
+        vol, zs = vol[::-1], zs[::-1]
+    nomes = {}
+    if bruto[348] != 0 and desloc > 352:               # extensões do cabeçalho: a tabela de rótulos vem em XML
+        txt = bruto[352:desloc].decode("utf-8", errors="replace")
+        for m in re.finditer(r'<Label\s+Key="(\d+)"[^>]*>\s*<!\[CDATA\[(.*?)\]\]>', txt):
+            nomes[int(m.group(1))] = m.group(2).strip()
+    if not nomes:
+        raise FormatoDeRotulos("volume de rótulos sem a tabela de nomes")
+    return np.ascontiguousarray(vol), xs, ys, zs, nomes
+
+
+def contornos_de_rotulos(arq: Path, classes: list[str]) -> dict[str, list]:
+    """{classe: [polígonos Nx3 em mm]} a partir do volume de rótulos, corte a corte (só na caixa de cada órgão)."""
+    import numpy as np
+
+    from tps.planejamento.contorno import poligonos_de_mascara
+    vol, xs, ys, zs, nomes = ler_rotulos(arq)
+    out: dict[str, list] = {}
+    for num, nome in nomes.items():
+        if nome not in classes:
+            continue
+        m = vol == num
+        if not m.any():
+            continue
+        kk = np.nonzero(m.any(axis=(1, 2)))[0]
+        jj = np.nonzero(m.any(axis=(0, 2)))[0]
+        ii = np.nonzero(m.any(axis=(0, 1)))[0]
+        j0, j1 = max(jj[0] - 1, 0), min(jj[-1] + 2, m.shape[1])
+        i0, i1 = max(ii[0] - 1, 0), min(ii[-1] + 2, m.shape[2])
+        if j1 - j0 < 2 or i1 - i0 < 2:
+            continue
+        cont = []
+        for k in range(kk[0], kk[-1] + 1):
+            cont += poligonos_de_mascara(m[k, j0:j1, i0:i1], xs[i0:i1], ys[j0:j1], float(zs[k]))
+        if cont:
+            out[nome] = cont
+    return out
 
 
 def _matar_arvore(pr):

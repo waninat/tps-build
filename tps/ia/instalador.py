@@ -52,6 +52,8 @@ def _comando(gpu: bool) -> list[str]:
     idx = "https://download.pytorch.org/whl/" + ("cu124" if gpu else "cpu")
     passos = [f'"{py}" -m venv "{venv}"', f'"{pip}" install --upgrade pip',
               f'"{pip}" install torch --index-url {idx}', f'"{pip}" install TotalSegmentator rt_utils',
+              # PyTorch novo × timm fixado pela rede: se não importa, atualiza o timm (ver instalar_ia.ps1)
+              f'("{venv}/bin/python" -c "import timm, nnunetv2" 2>/dev/null || "{pip}" install --upgrade timm)',
               f'"{venv}/bin/totalseg_download_weights" -t total_fast']
     return ["/bin/sh", "-c", " && ".join(passos)]
 

@@ -758,7 +758,7 @@ async function criarPlano() {
 
 function atualizar(r) {
   E.resumo = r;
-  { const k = [E.sid, r.plano && r.plano.rotulo, r.plano && r.plano.estado, ((r.planos || {}).planos || []).length].join("|");
+  { const k = [E.sid, r.plano && r.plano.rotulo, r.plano && r.plano.estado, (r.planos_sessao || []).length].join("|");
     if (k !== E.wfChave) { E.wfChave = k; setTimeout(() => desenharWorkflow().catch(() => {}), 0); } }
   mostrarAprovEst(r);
   const p = r.plano;
@@ -796,6 +796,7 @@ function atualizar(r) {
     <button class="pequeno" data-centro-est="${esc(e.nome)}" title="ir para o centro de ${esc(e.nome)} nas 3 vistas">⌖</button>
     <button class="pequeno" data-info-est="${esc(e.nome)}" title="HU e densidade médias, volume e extensão">ⓘ</button>
     <button class="pequeno rem-est" data-rem-est="${esc(e.nome)}" ${trav ? "disabled" : ""} title="${trav ? "aprovada: desaprove as estruturas para apagar" : "apagar a estrutura " + esc(e.nome)}">🗑</button>
+    <button class="pequeno b-dens ${d != null ? "ativa" : ""}" data-dens-abrir="${esc(e.nome)}" title="densidade atribuída à estrutura${d != null ? " (em uso: " + dv + ")" : " (nenhuma: usa a do CT)"} — clique para mostrar/esconder">ρ</button>
     <input class="dens ${d != null ? "ativa" : ""}" data-dens="${esc(e.nome)}" title="densidade eletrônica relativa atribuída (vazio = do CT)"
       placeholder="ρe" value="${dv}" ${rasc ? "" : "disabled"}>
     <select class="dens-modo" data-dens-modo="${esc(e.nome)}" ${rasc ? "" : "disabled"} title="forçar: toda a estrutura com este valor · preencher: só onde o CT é menos denso (ar, gás), o resto mantém o CT">
@@ -805,6 +806,7 @@ function atualizar(r) {
     const v = $(`[data-dens="${CSS.escape(nome)}"]`).value.trim(), m = $(`[data-dens-modo="${CSS.escape(nome)}"]`).value;
     atualizar(await api("POST", `/api/${E.sid}/densidade`, { estrutura: nome, valor: v || null, modo: m }));
   });
+  $$("[data-dens-abrir]").forEach(b => b.onclick = () => { const li = b.closest("li"); li.classList.toggle("dens-aberta"); if (li.classList.contains("dens-aberta")) li.querySelector("input.dens").focus(); });
   $$("[data-dens]").forEach(c => c.onchange = () => enviarDens(c.dataset.dens));
   $$("[data-dens-modo]").forEach(c => c.onchange = () => { if ($(`[data-dens="${CSS.escape(c.dataset.densModo)}"]`).value.trim()) enviarDens(c.dataset.densModo); });
   $$("[data-centro-est]").forEach(b => b.onclick = () => tentar(async () => {
@@ -1651,7 +1653,7 @@ function desenharBev() {
   g.fillText(`${c.nome} · G${c.gantry.toFixed(0)} C${c.colimador.toFixed(0)} M${c.mesa.toFixed(0)} · ${c.mu != null ? c.mu.toFixed(1) + " UM" : "UM —"}` +
     (F.peso ? ` · segmento ${E.bevSeg}/${B.segmentos.length} (${(F.peso * 100).toFixed(0)}%)` : ""), 8, 14);
   g.fillText("A ←   → B", 8, h - 8);
-  { const S = lamSelDoCampo(); if (S) { g.fillStyle = "#8fd0ff"; g.fillText(`${S.size} lâmina(s) selecionada(s): arraste uma delas para mover todas · Esc limpa`, 90, h - 8); g.fillStyle = "#cfd8e3"; } }
+  { const S = lamSelDoCampo(); if (S) { g.fillStyle = "#8fd0ff"; g.fillText(`${S.size} selecionada(s): arraste uma para mover todas`, 90, h - 8); g.fillStyle = "#cfd8e3"; } }
   const D = E.bevDes;
   if (D.pts.length) {
     g.strokeStyle = "#ffd84d"; g.fillStyle = "rgba(255,216,77,.12)"; g.lineWidth = 1.5; g.setLineDash([4, 3]);
@@ -1892,13 +1894,13 @@ async function desenharWorkflow() {
   const dtc = (d) => /^\d{8}$/.test(d || "") ? d.slice(6) + "/" + d.slice(4, 6) + "/" + d.slice(0, 4) : (d || "data desconhecida");
   const data = (t) => esc(String(t || "").replace("T", " ").slice(0, 16));
   const chave = (arq) => (salvos.find(x => x.arquivo === arq) || {}).chave;
-  const rotAtual = r.plano && r.plano.rotulo, daSessao = ((r.planos || {}).planos || []);
+  const rotAtual = r.plano && r.plano.rotulo, daSessao = (r.planos_sessao || []);
   const imgs = p.tcs.map(t => `<div class="wf-item"><span class="wf-mod">TC</span><button class="pequeno" data-wf-caso="${esc(t.caso)}" title="abre a imagem com as estruturas mais recentes, sem plano">${esc(dtc(t.data_tc))}</button>
       <span class="pequeno-txt">${t.cortes ? t.cortes + " cortes · " : ""}${esc(t.estado || "")}${t.estruturas_aprovadas ? " · estruturas aprovadas" : ""}</span></div>`).join("")
     + (r.secundaria ? `<div class="wf-item"><span class="wf-mod">${esc(r.secundaria.modalidade || "2ª")}</span><span>imagem secundária (fusão) carregada</span></div>` : "");
   const sess = daSessao.map(x => `<div class="wf-item${x.rotulo === rotAtual ? " atual" : ""}" data-pl-origem="sessao" data-pl-rot="${esc(x.rotulo)}" data-pl-estado="${esc(x.estado || "")}"><span class="wf-mod">plano</span>
       <button class="pequeno" data-wf-trocar="${esc(x.rotulo)}" ${x.rotulo === rotAtual ? "disabled" : ""}>${esc(x.rotulo)}</button>
-      <span class="pequeno-txt">${esc(x.tecnica || "")} · ${esc(x.estado || "")}${x.rotulo === rotAtual ? " · aberto" : " · nesta sessão"}</span></div>`).join("");
+      <span class="pequeno-txt">${x.campos != null ? x.campos + " campo(s) · " : ""}${esc((x.estado || "").toLowerCase())}${x.dose ? "" : " · sem dose"}${x.rotulo === rotAtual ? " · aberto" : " · nesta sessão"}</span></div>`).join("");
   const nomesSess = new Set(daSessao.map(x => x.rotulo));
   const autos = p.tcs.flatMap(t => t.planos.filter(x => !nomesSess.has(x.rotulo)).map(x => `<div class="wf-item" data-pl-origem="auto" data-pl-rot="${esc(x.rotulo)}" data-pl-caso="${esc(t.caso)}" data-pl-estado="${esc(x.estado || "")}"><span class="wf-mod">plano</span>
       <button class="pequeno" data-wf-auto="${esc(t.caso)}" data-plano="${esc(x.rotulo)}" ${x.arquivo ? "" : "disabled"}>${esc(x.rotulo)}</button>
@@ -3035,7 +3037,7 @@ async function planoAutomatico(tec) {
     return m && d ? { dose: +d[1].replace(",", ".") >= 100 ? +d[1] / 100 : +d[1].replace(",", "."), fx: +m[1] } : null; };
   const padrao = (rx && rx.estrutura_alvo) || (ests.find(e => /^PTV.*@/i.test(e.nome)) || ests.find(e => /^PTV/i.test(e.nome)) || ests[0] || {}).nome;
   const pn = noNome(padrao || "") || {};
-  const usados = new Set(((r.planos || {}).planos || []).map(p => p.rotulo).concat(r.plano ? [r.plano.rotulo] : []));
+  const usados = new Set((r.planos_sessao || []).map(p => p.rotulo).concat(r.plano ? [r.plano.rotulo] : []));
   const nomeLivre = (b) => { let n = b.slice(0, 16); for (let k = 2; usados.has(n) && k < 99; k++) n = `${b.slice(0, 13)}_${k}`; return n; };
   const pr = modal(`Planejar ${tec} automático`, `<p class="pequeno-txt">${tec === "3D" ? "Aplica o modelo do sítio e faz até 3 tentativas (subcampos em todos os campos, proteção dos órgãos que passarem do limite)."
       : "Cria o arco, os objetivos do sítio e otimiza (método padrão), com até 3 tentativas."} Não depende da aprovação das estruturas. O plano entra nesta sessão como rascunho, com a dose, para você avaliar.</p>

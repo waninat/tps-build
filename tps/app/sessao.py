@@ -2061,7 +2061,11 @@ class Sessao:
         arquivos = sorted(f for f in self.pasta_ct.iterdir() if f.is_file() and self._e_ct(f))
         self.progresso = f"Segmentação automática rodando ({len(pedidos)} órgão(s); na CPU leva alguns minutos)…"
         try:
-            classes = IA.segmentar(arquivos, pedidos)
+            try:
+                corpo_ct = self._corpo_ct()
+            except Exception:  # noqa: BLE001
+                corpo_ct = None
+            classes = IA.segmentar(arquivos, pedidos, volume=(self.ct.hu, *self.ct.axes()), corpo=corpo_ct)
         except (RuntimeError, ValueError, OSError) as e:
             raise ErroUsuario(str(e)) from e
         except Exception as e:  # noqa: BLE001  (timeout etc.)

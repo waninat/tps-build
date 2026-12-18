@@ -173,3 +173,88 @@ def test_relatorios_com_dois_alvos(cli):
     txt = "".join(p.extract_text() for p in PdfReader(io.BytesIO(fis)).pages)
     assert "NÃO APROVADO" in txt.upper() and "Cobertura dos alvos" in txt
     assert txt.index("Conferência independente") > txt.index("Cobertura dos alvos")
+
+
+def _nifti_de_rotulos(arq, vol_zyx, x, y, z, nomes):
+    """Volume de rótulos como o TotalSegmentator grava: uint8, RAS, tabela de nomes em XML na extensão."""
+    import gzip
+    import struct
+    nz, ny, nx = vol_zyx.shape
+    dx, dy, dz = x[1] - x[0], y[1] - y[0], z[1] - z[0]
+    xml = "<CaretExtension><LabelTable>" + "".join(
+        f'<Label Key="{k}" Red="1" Green="0" Blue="0" Alpha="1"><![CDATA[{n}]]></Label>\n' for k, n in nomes.items()) \
+        + "</LabelTable></CaretExtension>"
+    corpo_ext = xml.encode()
+    tam = 8 + len(corpo_ext)
+    tam += (-tam) % 16
+    ext = struct.pack("<2i", tam, 0) + corpo_ext.ljust(tam - 8, b" ")
+    h = bytearray(348)
+    struct.pack_into("<i", h, 0, 348)
+    struct.pack_into("<8h", h, 40, 3, nx, ny, nz, 1, 1, 1, 1)
+    struct.pack_into("<h", h, 70, 2)
+    struct.pack_into("<h", h, 72, 8)
+    struct.pack_into("<f", h, 108, float(352 + len(ext)))
+    struct.pack_into("<2h", h, 252, 0, 1)
+    struct.pack_into("<4f", h, 280, -dx, 0, 0, -x[0])
+    struct.pack_into("<4f", h, 296, 0, -dy, 0, -y[0])
+    struct.pack_into("<4f", h, 312, 0, 0, dz, z[0])
+    h[344:348] = b"n+1\0"
+    with gzip.open(arq, "wb") as f:
+        f.write(bytes(h) + b"\x01\x00\x00\x00" + ext + vol_zyx.astype(np.uint8).tobytes())
+
+
+def test_volume_de_rotulos_vira_contornos_no_lugar_certo(tmp_path):
+    from tps.ia import segmentacao as IA
+    from tps.planejamento.contorno import mascara_de_poligonos
+    x = -60.0 + 1.5 * np.arange(80)
+    y = -200.0 + 1.5 * np.arange(70)
+    z = 10.0 + 3.0 * np.arange(12)
+    vol = np.zeros((12, 70, 80), np.uint8)
+    vol[3:9, 20:40, 10:30] = 51                           # "heart": x de −45 a −16,5; y de −170 a −141,5
+    vol[2:5, 50:60, 60:75] = 79                           # "spinal_cord"
+    arq = tmp_path / "rot.nii.gz"
+    _nifti_de_rotulos(arq, vol, x, y, z, {51: "heart", 79: "spinal_cord", 5: "liver"})
+    v2, xs, ys, zs, nomes = IA.ler_rotulos(arq)
+    assert np.array_equal(v2, vol) and np.allclose(xs, x) and np.allclose(ys, y) and np.allclose(zs, z)
+    assert nomes == {51: "heart", 79: "spinal_cord", 5: "liver"}
+    cont = IA.contornos_de_rotulos(arq, ["heart", "liver"])
+    assert set(cont) == {"heart"}                          # medula não foi pedida; fígado está vazio
+    zc = sorted({float(c[0, 2]) for c in cont["heart"]})
+    assert zc == [float(v) for v in z[3:9]]
+    m = mascara_de_poligonos([c for c in cont["heart"] if c[0, 2] == z[5]], x, y)
+    assert np.array_equal(m, vol[5] == 51)                 # o contorno devolve exatamente a máscara da rede
+    # sem a tabela de nomes: avisa para cair no caminho por RTSTRUCT
+    bruto = __import__("gzip").decompress(arq.read_bytes())
+    (tmp_path / "sem.nii").write_bytes(bruto[:348] + b"\x00\x00\x00\x00" + bruto[int(np.frombuffer(bruto[108:112], "<f4")[0]):])
+    b2 = bytearray((tmp_path / "sem.nii").read_bytes())
+    b2[108:112] = np.float32(352).tobytes()
+    (tmp_path / "sem.nii").write_bytes(bytes(b2))
+    with pytest.raises(IA.FormatoDeRotulos):
+        IA.ler_rotulos(tmp_path / "sem.nii")
+
+
+def test_nifti_gravado_pelo_tps_e_recortes(tmp_path):
+    import gzip
+    import struct
+
+    from tps.ia import segmentacao as IA
+    x = -100.0 + 2.0 * np.arange(100)
+    y = -150.0 + 2.0 * np.arange(110)
+    z = -30.0 + 3.0 * np.arange(40)
+    hu = np.full((40, 110, 100), -1000.0, np.float32)
+    hu[:, 20:90, 15:85] = 20.0                            # paciente
+    sj, si = IA.recorte_do_corpo(hu, x, y, None, margem_mm=20.0)
+    assert (sj.start, sj.stop, si.start, si.stop) == (10, 100, 5, 95)
+    arq = tmp_path / "ct.nii.gz"
+    IA.gravar_nifti(arq, hu[:, sj, si], x[si], y[sj], z)
+    b = gzip.decompress(arq.read_bytes())
+    assert struct.unpack("<8h", b[40:56])[:4] == (3, 90, 90, 40) and b[344:348] == b"n+1\0"
+    assert struct.unpack("<4f", b[280:296]) == (-2.0, 0.0, 0.0, -float(x[5]))      # RAS: x com sinal trocado
+    dados = np.frombuffer(b, "<i2", offset=352).reshape(40, 90, 90)
+    assert dados[0, 0, 0] == -1000 and dados[5, 45, 45] == 20
+    # região das mamas: pulmões de x −50..50, y −90..−10, z 0..60
+    pul = np.array([[xx, yy, zz] for xx in (-50.0, 50.0) for yy in (-90.0, -10.0) for zz in (0.0, 30.0, 60.0)] * 2)
+    sk, sj2, si2 = IA.caixa_das_mamas(pul, x, y, z, (sj, si))
+    assert y[sj2][-1] <= -50.0 + 30.0 + 1e-6 and y[sj2][0] == y[sj.start]          # só a metade anterior
+    assert z[sk][0] <= -30.0 + 1e-6 or z[sk][0] <= 0.0 - 44.0 + 3.0                 # folga abaixo dos pulmões
+    assert z[sk][-1] >= 60.0 + 20.0 and x[si2][0] == x[si.start] and x[si2][-1] == x[si.stop - 1]
