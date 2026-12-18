@@ -56,11 +56,19 @@ def rasterize(s: Structure, x: np.ndarray, y: np.ndarray, z: np.ndarray) -> np.n
     mask = np.zeros((len(z), len(y), len(x)), bool)
     if not s.contours:
         return mask
-    X, Y = np.meshgrid(x, y)
-    pts = np.column_stack([X.ravel(), Y.ravel()])
+    from tps import raster as _R
+    rapido = _R.uniforme(np.asarray(x, float)) and _R.uniforme(np.asarray(y, float))
+    if not rapido:
+        X, Y = np.meshgrid(x, y)
+        pts = np.column_stack([X.ravel(), Y.ravel()])
     planos: dict[float, np.ndarray] = {}
     for c in s.contours:
         zc = round(float(np.mean(c[:, 2])), 2)
+        if rapido:
+            if zc not in planos:
+                planos[zc] = np.zeros((len(y), len(x)), bool)
+            _R.xor_poligono(planos[zc], c, x, y)
+            continue
         inside = MplPath(c[:, :2]).contains_points(pts).reshape(len(y), len(x))
         planos[zc] = planos[zc] ^ inside if zc in planos else inside
     zp = np.array(sorted(planos))

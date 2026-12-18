@@ -10,36 +10,12 @@ from __future__ import annotations
 import io
 
 import numpy as np
-from scipy.ndimage import map_coordinates
-
-from tps.engine.geometry import beam_frame
 
 
-def drr_ct(ct, campo, ext_mm: float, n: int = 400, passo_mm: float = 1.5) -> np.ndarray:
-    """DRR [n, n] (linha 0 = +v, coluna 0 = −u) no plano do isocentro, de −ext a +ext mm."""
-    fr = beam_frame(campo.gantry, campo.colimador, campo.mesa, campo.isocentro_mm, 1000.0, "HFS")
-    uu = np.linspace(-ext_mm, ext_mm, n)
-    U, V = np.meshgrid(uu, uu[::-1])
-    P = fr.source + 1000.0 * fr.w + U[..., None] * fr.u + V[..., None] * fr.v
-    d = P - fr.source
-    d /= np.linalg.norm(d, axis=-1, keepdims=True)
-    x, y, z = ct.axes()
-    mu = np.clip((ct.hu.astype(np.float32) + 1000.0) / 1000.0, 0, None)
-    mu = np.where(ct.hu > 150, mu * (1 + (ct.hu - 150) / 1500.0), mu)       # realce discreto de osso
-    cantos = np.array([[a, b, c] for a in (x[0], x[-1]) for b in (y[0], y[-1]) for c in (z[0], z[-1])])
-    dist = np.linalg.norm(cantos - fr.source, axis=1)
-    t0, t1 = max(0.0, dist.min() - 5), dist.max() + 5
-    img = np.zeros((n, n), np.float32)
-    for t in np.arange(t0, t1, passo_mm):
-        q = fr.source + t * d
-        img += map_coordinates(mu, [(q[..., 2] - z[0]) / (z[1] - z[0]), (q[..., 1] - y[0]) / (y[1] - y[0]),
-                                    (q[..., 0] - x[0]) / (x[1] - x[0])], order=1, mode="constant", cval=0.0)
-    img *= passo_mm
-    dentro = img[img > 1.0]
-    if dentro.size:
-        lo, hi = np.percentile(dentro, 1), np.percentile(dentro, 99.8)
-        img = np.clip((img - lo) / max(hi - lo, 1e-6), 0, 1) ** 1.3 * (img > 1.0)
-    return img
+def drr_ct(ct, campo, ext_mm: float, n: int = 640, passo_mm: float = 1.0, corpo=None, mu=None) -> np.ndarray:
+    """DRR [n, n] (linha 0 = +v, coluna 0 = −u) no plano do isocentro, de −ext a +ext mm; osso claro."""
+    from tps.app.drr import drr
+    return drr(ct, campo, ext_mm, n=n, passo_mm=passo_mm, corpo=corpo, mu=mu)
 
 
 def _abertura(limites, a, b, jaw_x, jaw_y, ext, res=0.5):
@@ -68,6 +44,12 @@ def folha_pdf(sessao) -> bytes:
     colim = s.maquina.colim
     lim = np.asarray(colim.limites_laminas, float)
     buf = io.BytesIO()
+    from tps.app.drr import volume_de_atenuacao
+    try:
+        corpo = s._corpo_ct()                          # tira a mesa e os imobilizadores da radiografia
+    except Exception:
+        corpo = None
+    mu = volume_de_atenuacao(s.ct.hu, corpo)
     with PdfPages(buf) as pdf:
         for c in p.campos:
             if c.campo_pai:
@@ -76,13 +58,13 @@ def folha_pdf(sessao) -> bytes:
             mx = max([abs(v) for v in c.jaw_y] + ([abs(v) for v in c.jaw_x] if c.jaw_x else
                                                   [abs(np.nanmin(c.mlc_a)), abs(np.nanmax(c.mlc_b))]))
             ext = float(np.clip(mx * 1.35 + 15, 60, 220))
-            img = drr_ct(s.ct, c, ext)
+            img = drr_ct(s.ct, c, ext, n=int(np.clip(round(2 * ext / 0.4), 480, 900)), mu=mu)
             # escala no papel: 1:1 no isocentro se couber em 170 mm, senão reduz
             esc = min(1.0, 170.0 / (2 * ext))
             fig = plt.figure(figsize=(210 / 25.4, 297 / 25.4))
             lado = 2 * ext * esc / 210.0
             ax = fig.add_axes([(1 - lado) / 2, 0.885 - 2 * ext * esc / 297.0, lado, 2 * ext * esc / 297.0])
-            ax.imshow(img, cmap="gray_r", extent=[-ext, ext, -ext, ext], interpolation="bilinear")
+            ax.imshow(img, cmap="gray", vmin=0, vmax=1, extent=[-ext, ext, -ext, ext], interpolation="bicubic")
             # estruturas projetadas
             bev = s.bev(c.nome, res_mm=1.0)
             for pr in bev["projecoes"]:
@@ -93,32 +75,33 @@ def folha_pdf(sessao) -> bytes:
                     if len(ln) > 1:
                         ax.plot(ln[:, 0], ln[:, 1], color=cor, lw=0.9)
             # mandíbulas e MLC (envelope e, se houver, segmentos)
-            ax.plot([-ext, ext], [c.jaw_y[0]] * 2, color="#e07000", lw=1.0, ls="--")
-            ax.plot([-ext, ext], [c.jaw_y[1]] * 2, color="#e07000", lw=1.0, ls="--")
+            ax.plot([-ext, ext], [c.jaw_y[0]] * 2, color="#ff9a2e", lw=1.0, ls="--")
+            ax.plot([-ext, ext], [c.jaw_y[1]] * 2, color="#ff9a2e", lw=1.0, ls="--")
             if c.jaw_x:
                 for u in c.jaw_x:
-                    ax.plot([u, u], [-ext, ext], color="#0070c0", lw=1.0, ls="--")
+                    ax.plot([u, u], [-ext, ext], color="#4db8ff", lw=1.0, ls="--")
             uu, vv, m = _abertura(lim, c.mlc_a, c.mlc_b, c.jaw_x, c.jaw_y, ext)
-            ax.contour(uu, vv, m, levels=[0.5], colors="#c00000", linewidths=1.6)
+            ax.contour(uu, vv, m, levels=[0.5], colors="#ff3b30", linewidths=1.6)
             for f in filhos:
                 uu, vv, m = _abertura(lim, f.mlc_a, f.mlc_b, f.jaw_x, f.jaw_y, ext)
-                ax.contour(uu, vv, m, levels=[0.5], colors="#c00000", linewidths=0.8, linestyles=":")
-            # retícula 1 cm
+                ax.contour(uu, vv, m, levels=[0.5], colors="#ff3b30", linewidths=0.8, linestyles=":")
+            # retícula 1 cm (clara, porque a radiografia tem fundo escuro)
+            RET = "#ffe45c"
             k = np.arange(-int(ext // 10) * 10, ext + 1e-6, 10)
-            ax.plot([-ext, ext], [0, 0], color="k", lw=0.5)
-            ax.plot([0, 0], [-ext, ext], color="k", lw=0.5)
+            ax.plot([-ext, ext], [0, 0], color=RET, lw=0.5)
+            ax.plot([0, 0], [-ext, ext], color=RET, lw=0.5)
             for t in k:
                 tam = 3 if t % 50 else 6
-                ax.plot([t, t], [-tam / 2, tam / 2], color="k", lw=0.5)
-                ax.plot([-tam / 2, tam / 2], [t, t], color="k", lw=0.5)
+                ax.plot([t, t], [-tam / 2, tam / 2], color=RET, lw=0.6)
+                ax.plot([-tam / 2, tam / 2], [t, t], color=RET, lw=0.6)
             # barra de 10 cm
             x0 = -ext + 8
-            ax.plot([x0, x0 + 100], [-ext + 8] * 2, color="k", lw=2.5)
-            ax.text(x0 + 50, -ext + 11, "10 cm no isocentro", ha="center", fontsize=7)
-            ax.text(-ext + 4, ext - 8, "Y2", fontsize=8, color="#e07000")
-            ax.text(-ext + 4, -ext + 20, "Y1", fontsize=8, color="#e07000")
-            ax.text(-ext + 4, 4, "X1 (A)", fontsize=8)
-            ax.text(ext - 22, 4, "X2 (B)", fontsize=8)
+            ax.plot([x0, x0 + 100], [-ext + 8] * 2, color="w", lw=2.5)
+            ax.text(x0 + 50, -ext + 11, "10 cm no isocentro", ha="center", fontsize=7, color="w")
+            ax.text(-ext + 4, ext - 8, "Y2", fontsize=8, color="#ff9a2e")
+            ax.text(-ext + 4, -ext + 20, "Y1", fontsize=8, color="#ff9a2e")
+            ax.text(-ext + 4, 4, "X1 (A)", fontsize=8, color="w")
+            ax.text(ext - 22, 4, "X2 (B)", fontsize=8, color="w")
             ax.set_xlim(-ext, ext)
             ax.set_ylim(-ext, ext)
             ax.set_xticks([])

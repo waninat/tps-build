@@ -11,6 +11,8 @@ from contourpy import contour_generator
 from matplotlib.path import Path as MPath
 from scipy import ndimage
 
+from tps import raster as _R
+
 
 def poligonos_do_corte(contornos: list, z: float, tol: float) -> list[np.ndarray]:
     return [c for c in contornos if abs(float(c[0, 2]) - z) <= tol]
@@ -21,8 +23,10 @@ def mascara_de_poligonos(polys: list, x: np.ndarray, y: np.ndarray) -> np.ndarra
     m = np.zeros((len(y), len(x)), bool)
     if not polys:
         return m
-    X, Y = np.meshgrid(x, y)
-    pts = np.c_[X.ravel(), Y.ravel()]
+    if _R.uniforme(x) and _R.uniforme(y):
+        for c in polys:
+            _R.xor_poligono(m, c, x, y)
+        return m
     for c in polys:
         c = np.asarray(c, float)
         if len(c) < 3:
@@ -36,7 +40,6 @@ def mascara_de_poligonos(polys: list, x: np.ndarray, y: np.ndarray) -> np.ndarra
         Xs, Ys = np.meshgrid(x[sub[1]], y[sub[0]])
         dentro = MPath(c[:, :2]).contains_points(np.c_[Xs.ravel(), Ys.ravel()]).reshape(Xs.shape)
         m[sub] ^= dentro
-    del pts
     return m
 
 

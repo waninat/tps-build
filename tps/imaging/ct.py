@@ -164,3 +164,54 @@ def _so_a_serie_axial(slices: list, avisos: list) -> list:
                       "deixe só a série de planejamento na pasta")
         return maior
     return uteis
+
+
+MARCA_ESTENDIDO = "TPS: corte estendido (copia do corte da extremidade)"
+
+
+def estender_serie(folder: str | Path, pes: int = 0, cabeca: int = 0) -> list[Path]:
+    """Acrescenta cortes à série axial da pasta, repetindo o último corte de cada extremidade (pés = z menor,
+    cabeça = z maior, paciente HFS), no mesmo passo e na mesma grade. Os cortes novos são DICOM como os outros, com
+    UID próprio e a marca em ImageComments; os originais não mudam. Devolve os arquivos criados."""
+    import copy
+
+    from pydicom.uid import generate_uid
+    folder = Path(folder)
+    lidos = []
+    for p in sorted(q for q in folder.iterdir() if q.is_file()):
+        try:
+            ds = pydicom.dcmread(str(p), force=True)
+        except Exception:
+            continue
+        if e_corte_axial(ds) and hasattr(ds, "ImagePositionPatient") and hasattr(ds, "PixelData"):
+            ds.filename = str(p)
+            lidos.append(ds)
+    if not lidos:
+        raise ValueError(f"Nenhum corte de CT em {folder}")
+    lidos = _so_a_serie_axial(lidos, [])
+    lidos.sort(key=lambda d: float(d.ImagePositionPatient[2]))
+    z = np.array([float(d.ImagePositionPatient[2]) for d in lidos])
+    if len(z) < 2:
+        raise ValueError("Série com um corte só: não há passo para estender")
+    dz = float(np.median(np.diff(z)))
+    num = max(int(getattr(d, "InstanceNumber", 0) or 0) for d in lidos)
+    criados = []
+    for base, n, sinal in ((lidos[0], int(pes), -1.0), (lidos[-1], int(cabeca), +1.0)):
+        ipp0 = [float(v) for v in base.ImagePositionPatient]
+        for k in range(1, n + 1):
+            ds = copy.deepcopy(base)
+            uid = generate_uid()
+            ds.SOPInstanceUID = uid
+            if getattr(ds, "file_meta", None) is not None and "MediaStorageSOPInstanceUID" in ds.file_meta:
+                ds.file_meta.MediaStorageSOPInstanceUID = uid
+            zk = ipp0[2] + sinal * k * dz
+            ds.ImagePositionPatient = [ipp0[0], ipp0[1], round(zk, 4)]
+            if "SliceLocation" in ds:
+                ds.SliceLocation = round(float(base.SliceLocation) + sinal * k * dz, 4)
+            num += 1
+            ds.InstanceNumber = num
+            ds.ImageComments = MARCA_ESTENDIDO
+            destino = folder / f"CT_estendido_{uid}.dcm"
+            ds.save_as(str(destino))
+            criados.append(destino)
+    return criados

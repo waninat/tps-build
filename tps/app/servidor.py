@@ -691,12 +691,30 @@ def aplicar_modelo(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     return r
 
 
+@app.post("/api/{sid}/ct/estender")
+def ct_estender(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
+    """Acrescenta cortes à TC (cabeça, pés ou os dois), repetindo o último corte de cada extremidade."""
+    s = _s(sid)
+    with TRAVA(sid):
+        r = s.estender_ct(int(d.get("cabeca") or 0), int(d.get("pes") or 0))
+    auditar(u, "tc_estendida", s, cabeca=int(d.get("cabeca") or 0), pes=int(d.get("pes") or 0))
+    return r
+
+
 @app.post("/api/{sid}/plano/renomear")
 def plano_renomear(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)
     with TRAVA(sid):
         antigo = s.plano.rotulo if s.plano else None
         r = s.renomear_plano(str(d.get("rotulo", "")))
+        # o arquivo salvo acompanha o nome novo; o antigo vai para a lixeira (senão ficariam dois planos na lista)
+        from tps.app.sessao import mover_para_lixeira
+        velho = paths.home() / "planos" / f"{s.paciente.get('id') or 'sem_id'}_{antigo}.json"
+        if antigo and s.plano.rotulo != antigo and velho.exists():
+            _salvar_e_registrar(s, u)
+            if mover_para_lixeira(velho):
+                banco().apagar_plano(velho.stem)
+            r = s.resumo()
     auditar(u, "plano_renomeado", s, de=antigo, para=d.get("rotulo"))
     return r
 
@@ -752,6 +770,8 @@ def mover_lamina(sid: str, nome: str, d: dict = Body(...), u: dict = Depends(usu
     with TRAVA(sid):
         if d.get("jaw"):
             s.mover_jaw(nome, str(d["jaw"]), float(d["pos"]))
+        elif d.get("laminas"):                            # várias lâminas selecionadas, movidas juntas
+            s.mover_laminas(nome, list(d["laminas"]))
         else:
             s.mover_lamina(nome, int(d["par"]), str(d["banco"]), float(d["pos"]))
     auditar(u, "laminas_editadas", s, campo=nome)
@@ -999,8 +1019,11 @@ def plano_trocar(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
 def plano_copiar(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     s = _s(sid)
     with TRAVA(sid):
+        origem = s.plano.rotulo if s.plano else None
         r = s.copiar_plano(str(d.get("rotulo", "")))
-    auditar(u, "plano_copiado", s)
+        if d.get("salvar"):                               # “Salvar como”: a cópia já fica gravada com o nome novo
+            _salvar_e_registrar(s, u)
+    auditar(u, "plano_copiado", s, de=origem, para=d.get("rotulo"), salvo=bool(d.get("salvar")))
     return r
 
 
@@ -1395,13 +1418,18 @@ def baixar(sid: str, caminho: str, u: dict = Depends(usuario)):
     return FileResponse(p, filename=p.name)
 
 
-@app.post("/api/{sid}/salvar")
-def salvar(sid: str, u: dict = Depends(usuario)):
-    s = _s(sid)
+def _salvar_e_registrar(s, u):
     f = s.salvar()
     p = s.plano
     banco().registrar_plano(f.stem, s.paciente.get("id", ""), s.paciente.get("nome", ""), p.rotulo, p.estado,
                             s.maquina.id, str(f), u["login"], (p.aprovacao or {}).get("hash"))
+    return f
+
+
+@app.post("/api/{sid}/salvar")
+def salvar(sid: str, u: dict = Depends(usuario)):
+    s = _s(sid)
+    f = _salvar_e_registrar(s, u)
     auditar(u, "plano_salvo", s, arquivo=str(f))
     return {"arquivo": str(f)}
 

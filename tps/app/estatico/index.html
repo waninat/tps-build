@@ -18,6 +18,7 @@
       <button data-acao="tarefas">Tarefas em segundo plano…</button>
       <button data-acao="nova-janela">Nova janela (outro paciente)</button>
       <button data-acao="salvar" data-precisa="plano">Salvar <kbd>Ctrl+S</kbd></button>
+      <button data-acao="salvar-como" data-precisa="plano">Salvar como… (cópia com outro nome)</button>
       <hr><button data-acao="apagar-plano" data-precisa="plano">Apagar o plano atual…</button>
       <hr><button data-acao="relatorio" data-precisa="plano">Relatório PDF</button>
       <button data-acao="rel-medico" data-precisa="dose">Relatório para o médico</button>
@@ -44,6 +45,7 @@
       <button data-acao="automacao">Automação: pasta, contorno e plano automáticos…</button>
       <button data-acao="copiloto">Copiloto de IA do plano… <kbd>Ctrl+K</kbd></button>
       <button data-acao="aba-d:est">Estruturas e contorno</button>
+      <button data-acao="estender-ct" data-precisa="caso">Estender a TC (cabeça / pés)…</button>
       <button data-acao="aba-d:pl">Comparar / somar planos</button>
       <button data-acao="aba-d:um">UM e pontos</button>
       <button data-acao="qa" data-precisa="dose">QA de paciente</button>
@@ -346,7 +348,7 @@
       <input id="bev-dose-min" type="number" value="100" min="0" max="150" step="1" title="mostrar a partir de (% da prescrição)" style="width:4.2em" class="oculto">
       <select id="bev-dose-est" title="só dentro desta estrutura (vazio = corpo todo)" class="oculto"></select>
       <span id="bev-seg" class="oculto">segmento <input type="range" id="bev-seg-r" min="0" max="0" value="0"> <span id="bev-seg-t"></span></span>
-      <select id="bev-ferr" title="ferramenta no BEV">
+      <select id="bev-ferr" title="ferramenta no BEV. Arrastar: pegue a lâmina em qualquer ponto. Ctrl+clique seleciona várias lâminas; Shift+clique seleciona o bloco entre a primeira clicada e esta; arrastar uma das selecionadas move todas juntas. Esc limpa a seleção.">
         <option value="editar">arrastar lâminas/jaws</option>
         <option value="abrir">desenhar: abertura = desenho</option>
         <option value="acrescentar">desenhar: acrescentar</option>

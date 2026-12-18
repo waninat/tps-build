@@ -263,6 +263,11 @@ class Sessao:
             m = rasterize(s, g.x, g.y, g.z)
             cor = tuple(int(c) for c in s.color) if s.color else PALETA[k % len(PALETA)]
             self.estruturas[s.name] = Estrutura(s.name, s.rt_type or "", cor, m, s.contours)
+        ext_tc = self._extensao_da_pasta()               # TC estendida no TPS: o externo do RTSTRUCT acompanha
+        if rs is not None and (ext_tc["pes"] or ext_tc["cabeca"]):
+            for nome in self._estender_externo(ext_tc["pes"], ext_tc["cabeca"]):
+                self._rasterizar(self.estruturas[nome])
+                self.editadas.add(nome)
         self.nome = self.paciente["nome"] or pasta.name
         self.eta_ct = self.grade.eta.copy()
         self._mascarar_fora_do_corpo()
@@ -1331,6 +1336,22 @@ class Sessao:
         a, b = acomodar_lamina(c.mlc_a, c.mlc_b, self.maquina.colim, int(par), banco, float(pos_mm))
         return self.editar_laminas(nome, a, b)
 
+    def mover_laminas(self, nome: str, laminas: list) -> dict:
+        """Várias lâminas de uma vez (seleção no BEV): cada item {par, banco, pos}; uma só edição no histórico."""
+        from tps.planejamento.ajuste_mlc import acomodar_lamina
+        self._exigir_plano()
+        self.plano._exigir_rascunho()
+        c = self._campo(nome)
+        if not laminas:
+            raise ErroUsuario("Nenhuma lâmina selecionada")
+        a, b = c.mlc_a, c.mlc_b
+        for it in laminas:
+            par, banco = int(it.get("par", -1)), str(it.get("banco", ""))
+            if banco not in ("a", "b") or not 0 <= par < self.maquina.colim.n_pares:
+                raise ErroUsuario("Lâmina inválida")
+            a, b = acomodar_lamina(a, b, self.maquina.colim, par, banco, float(it["pos"]))
+        return self.editar_laminas(nome, a, b)
+
     def mover_jaw(self, nome: str, jaw: str, pos_mm: float) -> dict:
         self._exigir_plano()
         self.plano._exigir_rascunho()
@@ -1601,6 +1622,100 @@ class Sessao:
             if f.any():
                 out += poligonos_de_mascara(f, xs, ys, float(z))
         return out
+
+    # ---------------------------------------------------------------- estender a TC
+    ARQ_EXTENSAO = "extensao_tps.json"
+
+    def _extensao_da_pasta(self) -> dict:
+        try:
+            d = json.loads((Path(self.pasta_ct) / self.ARQ_EXTENSAO).read_text(encoding="utf-8"))
+            return {"pes": int(d.get("pes", 0)), "cabeca": int(d.get("cabeca", 0))}
+        except Exception:
+            return {"pes": 0, "cabeca": 0}
+
+    def _estender_externo(self, pes: int, cabeca: int) -> list[str]:
+        """Leva o contorno externo (e só ele) aos cortes acrescentados, repetindo o do último corte original de cada
+        extremidade, que é o que a imagem desses cortes mostra. Devolve os nomes das estruturas alteradas."""
+        cz = self.ct.axes()[2]
+        n = len(cz)
+        if n < 3 or (pes <= 0 and cabeca <= 0):
+            return []
+        tol = float(abs(cz[1] - cz[0])) / 2 + 0.01
+        feitos = []
+        for e in self.estruturas.values():
+            if not (e.tipo.upper() == "EXTERNAL" and e.contornos):
+                continue
+            mudou = False
+            for novos, ref in ((range(0, min(pes, n - 1)), min(pes, n - 1)),
+                               (range(max(n - cabeca, 1), n), max(n - cabeca - 1, 0))):
+                base = [c for c in e.contornos if abs(float(c[0, 2]) - float(cz[ref])) <= tol]
+                if not base:
+                    continue                                  # o externo não chegava ao fim da imagem: nada a repetir
+                for k in novos:
+                    if any(abs(float(c[0, 2]) - float(cz[k])) <= tol for c in e.contornos):
+                        continue
+                    for c in base:
+                        q = np.array(c, float)
+                        q[:, 2] = float(cz[k])
+                        e.contornos.append(q)
+                    mudou = True
+            if mudou:
+                feitos.append(e.nome)
+        return feitos
+
+    def estender_ct(self, cabeca: int = 0, pes: int = 0) -> dict:
+        """Aumenta a TC no sentido da cabeça, dos pés ou dos dois, repetindo o último corte de cada extremidade pelo
+        número de cortes pedido (mesma grade, mesmo passo). Serve para o campo que passa do fim da imagem: sem isso
+        o cálculo trata como ar o que na verdade é paciente. Os cortes novos são gravados na pasta do caso como
+        DICOM, marcados como estendidos; o contorno externo acompanha. Os outros contornos não mudam."""
+        from tps.imaging.ct import estender_serie
+        self._exigir(self.tipo == "ct", "Só em TC de paciente")
+        cabeca, pes = int(cabeca or 0), int(pes or 0)
+        if cabeca < 0 or pes < 0 or (cabeca == 0 and pes == 0):
+            raise ErroUsuario("Diga quantos cortes acrescentar (cabeça, pés ou os dois)")
+        if cabeca > 150 or pes > 150:
+            raise ErroUsuario("No máximo 150 cortes por extremidade")
+        if self.plano is not None or self.outros_planos:
+            raise ErroUsuario("Estenda a TC antes de criar o plano: com plano aberto, a grade de dose e as doses já "
+                              "calculadas deixariam de valer. Tire os planos da sessão (Plano › Tirar o plano da "
+                              "sessão) e repita; planos salvos desta TC reabrem pedindo novo cálculo")
+        if self.estruturas_aprovadas:
+            raise ErroUsuario("Estruturas aprovadas: desaprove antes de estender a TC (o contorno externo muda)")
+        g0 = self.grade
+        vox = float(g0.z[1] - g0.z[0]) if len(g0.z) > 1 else float(g0.x[1] - g0.x[0])
+        try:
+            criados = estender_serie(self.pasta_ct, pes=pes, cabeca=cabeca)
+            self.ct = read_ct_series(self.pasta_ct)
+        except (ValueError, NotImplementedError, OSError) as e:
+            raise ErroUsuario(f"Não foi possível estender a TC: {e}") from e
+        ant = self._extensao_da_pasta()
+        tot = {"pes": ant["pes"] + pes, "cabeca": ant["cabeca"] + cabeca}
+        try:
+            (Path(self.pasta_ct) / self.ARQ_EXTENSAO).write_text(json.dumps(tot), encoding="utf-8")
+        except OSError:
+            pass
+        # grade nova = a antiga com planos a mais nas pontas (mesmo alinhamento): as máscaras só ganham planos vazios
+        cz = self.ct.axes()[2]
+        kf = int(np.floor((g0.z[0] - cz[0]) / vox + 1e-6))
+        z0 = float(g0.z[0] - kf * vox)
+        caixa = ((float(g0.x[0]), float(g0.x[-1])), (float(g0.y[0]), float(g0.y[-1])), (z0, float(cz[-1])))
+        self.grade = calculo.grade_de_dose(self.ct, self.curva, vox, caixa)
+        g = self.grade
+        kh = len(g.z) - len(g0.z) - kf
+        if kh < 0 or g.eta.shape[1:] != g0.eta.shape[1:]:
+            raise ErroUsuario("A grade nova não casou com a antiga; reabra o caso para refazer a grade")
+        for e in self.estruturas.values():
+            e.mascara = np.pad(e.mascara, ((kf, kh), (0, 0), (0, 0)))
+        for nome in self._estender_externo(tot["pes"], tot["cabeca"]):
+            self._rasterizar(self.estruturas[nome])
+            self.editadas.add(nome)
+        self.eta_ct = g.eta.copy()
+        self._mascarar_fora_do_corpo()
+        if hasattr(self, "_mu_drr_cache"):
+            del self._mu_drr_cache
+        self._registrar(f"TC estendida: +{cabeca} corte(s) no sentido da cabeça e +{pes} no dos pés "
+                        f"({len(criados)} cortes copiados da extremidade; agora {self.ct.hu.shape[0]} cortes)")
+        return self.resumo()
 
     def _rasterizar(self, e: Estrutura):
         from tps.dicom_io.rtstruct import Structure
@@ -4146,8 +4261,28 @@ class Sessao:
         Image.fromarray(rgba, "RGBA").save(buf, "PNG", optimize=False, compress_level=1)
         return buf.getvalue()
 
-    def drr(self, nome: str, n: int = 256, ext_mm: float = 200.0) -> bytes:
-        """Radiografia reconstruída (soma de η ao longo do raio), para conferência do campo."""
+    def _mu_drr(self):
+        """Volume de atenuação para o DRR (osso reforçado, sem mesa), guardado enquanto o CT e o externo não mudam."""
+        from tps.app.drr import volume_de_atenuacao
+        ext = next((e for e in self.estruturas.values()
+                    if e.tipo.upper() == "EXTERNAL" or e.nome.lower() in ("body", "external", "corpo", "externo")), None)
+        chave = (id(self.ct.hu), ext.nome if ext else None, len(ext.contornos or []) if ext else 0)
+        if getattr(self, "_mu_drr_cache", (None, None))[0] != chave:
+            try:
+                corpo = self._corpo_ct()
+            except Exception:
+                corpo = None
+            self._mu_drr_cache = (chave, volume_de_atenuacao(self.ct.hu, corpo))
+        return self._mu_drr_cache[1]
+
+    def drr(self, nome: str, n: int = 512, ext_mm: float = 200.0) -> bytes:
+        """Radiografia reconstruída para conferência do campo (osso claro). No CT de paciente, na resolução do CT."""
+        if self.tipo == "ct" and getattr(self, "ct", None) is not None:
+            from tps.app.drr import drr as _drr
+            img = _drr(self.ct, self._campo(nome), ext_mm, n=n, mu=self._mu_drr())
+            buf = io.BytesIO()
+            Image.fromarray((np.clip(img, 0, 1) * 255).astype(np.uint8)).save(buf, "PNG")
+            return buf.getvalue()
         from scipy.ndimage import map_coordinates
         c = self._campo(nome)
         g = self.grade

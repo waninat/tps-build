@@ -7,7 +7,7 @@ const E = {
   sid: null, resumo: null, info: null,
   idx: { axial: 0, coronal: 0, sagital: 0 }, cruz: null, camposOcultos: {},
   wl: { janela: 400, nivel: 40 },
-  imgs: {}, sobre: {}, campoSel: null, bev: null, bevSeg: 0, drrImg: null,
+  imgs: {}, sobre: {}, campoSel: null, bev: null, bevSeg: 0, drrImg: null, lamSel: null,
   ocultas: new Set(), dvh: null, arrasto: null, token: null, usuario: null,
   isoCfg: { niveis: [], ref: "rx", unidade: "pct" }, fonte: "plano", dvhAlt: {}, bevDes: { pts: [], mouse: null, livre: false },
 };
@@ -92,7 +92,7 @@ function modal(titulo, html, { ok = "OK", cancelar = true } = {}) {
     const campos = $$("#modal-corpo input, #modal-corpo select, #modal-corpo textarea");
     if (campos[0]) setTimeout(() => campos[0].focus(), 50);
     const fechar = (v, erro) => { $("#modal").classList.add("oculto"); $("#modal-ok").onclick = $("#modal-cancelar").onclick = null; erro ? reject(new Error("cancelado")) : resolve(v); };
-    const valores = () => Object.fromEntries(campos.filter(c => c.name).map(c => [c.name, c.value]));
+    const valores = () => Object.fromEntries(campos.filter(c => c.name).map(c => [c.name, c.type === "checkbox" ? c.checked : c.value]));
     $("#modal-ok").onclick = () => fechar(valores());
     $("#modal-cancelar").onclick = () => fechar(null, true);
     $("#modal-corpo").onkeydown = (ev) => { if (ev.key === "Enter" && ev.target.tagName !== "TEXTAREA") fechar(valores()); };
@@ -171,6 +171,10 @@ function ligar() {
   $("#plano-sel").onchange = () => tentar(async () => {
     const r = await api("POST", `/api/${E.sid}/plano/trocar`, { rotulo: $("#plano-sel").value }, "Trocando de plano…");
     E.campoSel = null; atualizar(r); preencherPrescricao(r);
+  });
+  $("#plano-sel").addEventListener("contextmenu", (ev) => {
+    const p = E.resumo && E.resumo.plano; if (!p) return;
+    ev.preventDefault(); menuPlano(ev, { plOrigem: "sessao", plRot: p.rotulo, plEstado: p.estado });
   });
   $("#b-plano-copiar").onclick = () => tentar(async () => {
     const v = await modal("Copiar plano", `<label>Rótulo da cópia<input name="rotulo" maxlength="16" value="${(E.resumo.plano.rotulo + "_2").slice(0, 16)}"></label>
@@ -551,6 +555,7 @@ function ligar() {
   window.addEventListener("mouseup", bevSolta);
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && E.bevDes.pts.length) { E.bevDes = { pts: [], mouse: null, livre: false }; desenharBev(); }
+    if (ev.key === "Escape" && E.lamSel) lamSelLimpar();
     if (ev.target.tagName === "INPUT" || ev.target.tagName === "SELECT" || ev.target.tagName === "TEXTAREA") return;
     if (ev.key === "ArrowUp" || ev.key === "PageUp") mudarCorte("axial", 1);       // como a roda: para cima, sobe
     if (ev.key === "ArrowDown" || ev.key === "PageDown") mudarCorte("axial", -1);
@@ -1597,10 +1602,13 @@ function desenharBev() {
     const [, ya] = T.px(0, lim[i + 1]), [, yb] = T.px(0, lim[i]);
     if (yb < 0 || ya > h) continue;
     const [xa] = T.px(F.a[i], 0), [xb] = T.px(F.b[i], 0), [xe] = T.px(-L, 0), [xd] = T.px(L, 0);
-    const sel = E.arrasto && E.arrasto.par === i;
-    g.fillStyle = sel ? "rgba(255,216,77,.55)" : "rgba(92,108,124,.62)";
-    g.fillRect(xe, ya, xa - xe, yb - ya); g.fillRect(xb, ya, xd - xb, yb - ya);
-    g.strokeStyle = "rgba(10,14,18,.9)"; g.lineWidth = 0.6; g.strokeRect(xe, ya, xa - xe, yb - ya); g.strokeRect(xb, ya, xd - xb, yb - ya);
+    const arr = E.arrasto && E.arrasto.par === i, S = lamSelDoCampo();
+    for (const [bc, xi, wi] of [["a", xe, xa - xe], ["b", xb, xd - xb]]) {
+      const marcada = S && S.has(bc + i);
+      g.fillStyle = arr && (E.arrasto.banco === bc || marcada) ? "rgba(255,216,77,.55)" : marcada ? "rgba(77,184,255,.62)" : "rgba(92,108,124,.62)";
+      g.fillRect(xi, ya, wi, yb - ya);
+      g.strokeStyle = marcada ? "rgba(190,230,255,.95)" : "rgba(10,14,18,.9)"; g.lineWidth = marcada ? 1 : 0.6; g.strokeRect(xi, ya, wi, yb - ya);
+    }
   }
   // jaws
   g.strokeStyle = "#ffa62b"; g.lineWidth = 2;
@@ -1643,6 +1651,7 @@ function desenharBev() {
   g.fillText(`${c.nome} · G${c.gantry.toFixed(0)} C${c.colimador.toFixed(0)} M${c.mesa.toFixed(0)} · ${c.mu != null ? c.mu.toFixed(1) + " UM" : "UM —"}` +
     (F.peso ? ` · segmento ${E.bevSeg}/${B.segmentos.length} (${(F.peso * 100).toFixed(0)}%)` : ""), 8, 14);
   g.fillText("A ←   → B", 8, h - 8);
+  { const S = lamSelDoCampo(); if (S) { g.fillStyle = "#8fd0ff"; g.fillText(`${S.size} lâmina(s) selecionada(s): arraste uma delas para mover todas · Esc limpa`, 90, h - 8); g.fillStyle = "#cfd8e3"; } }
   const D = E.bevDes;
   if (D.pts.length) {
     g.strokeStyle = "#ffd84d"; g.fillStyle = "rgba(255,216,77,.12)"; g.lineWidth = 1.5; g.setLineDash([4, 3]);
@@ -1653,7 +1662,7 @@ function desenharBev() {
   if (E.arrasto && E.arrasto.pos !== undefined) {
     g.fillStyle = "#ffd84d";
     g.fillText(E.arrasto.jaw ? `${E.arrasto.jaw.toUpperCase()} ${(E.arrasto.pos / 10).toFixed(2)} cm` :
-      `par ${E.arrasto.par + 1} ${E.arrasto.banco.toUpperCase()} ${(E.arrasto.pos / 10).toFixed(2)} cm`, 8, 28);
+      (E.arrasto.grupo ? `${E.arrasto.grupo.size} lâminas · ` : "") + `par ${E.arrasto.par + 1} ${E.arrasto.banco.toUpperCase()} ${(E.arrasto.pos / 10).toFixed(2)} cm`, 8, 28);
     if (E.arrasto.motivo) { g.fillStyle = "#ff6b6b"; g.font = "bold 12px system-ui"; g.fillText("⚠ " + E.arrasto.motivo, 8, 44); g.font = "11px system-ui"; }
   }
   $("#bev-seg-t").textContent = E.bevSeg ? `${E.bevSeg}/${B.segmentos.length}` : "envelope";
@@ -1662,6 +1671,23 @@ function desenharBev() {
 function bevPos(ev) {
   const cv = $("#v-bev canvas"), r = cv.getBoundingClientRect(), T = bevT(r.width, r.height);
   return { T, mm: T.mm(ev.clientX - r.left, ev.clientY - r.top) };
+}
+// lâminas selecionadas no BEV (como no Eclipse): Ctrl+clique soma/tira uma, Shift+clique pega o bloco entre a
+// primeira clicada e esta; arrastar qualquer uma das selecionadas move todas juntas pelo mesmo deslocamento
+function lamSelDoCampo() {
+  const L = E.lamSel; return L && E.bev && L.campo === E.bev.campo.nome && L.itens.size ? L.itens : null;
+}
+function lamSelLimpar() { if (E.lamSel) { E.lamSel = null; desenharBev(); } }
+function moverGrupo(a0, b0, itens, delta) {
+  let a = a0.slice(), b = b0.slice(), pior = 0;
+  // quem vai na frente primeiro (as de trás não empurram as da frente além do pedido)
+  const ordem = [...itens].map(k => ({ banco: k[0], par: +k.slice(1) })).sort((p, q) => p.par - q.par);
+  for (const { banco, par } of ordem) {
+    const alvo = (banco === "a" ? a0[par] : b0[par]) + delta;
+    [a, b] = acomodarLamina(a, b, par, banco, alvo);
+    pior = Math.max(pior, Math.abs((banco === "a" ? a[par] : b[par]) - alvo));
+  }
+  return [a, b, pior];
 }
 function bevEditavel() { return E.bev && E.bevSeg === 0 && E.resumo.plano && E.resumo.plano.estado === "RASCUNHO"; }
 function motivoLimite(banco, pos) {
@@ -1706,16 +1732,30 @@ function bevBaixo(ev) {
   const da = par >= 0 ? Math.abs(u - c.mlc_a[par]) : Infinity, db = par >= 0 ? Math.abs(u - c.mlc_b[par]) : Infinity;
   const jmin = jaws.reduce((m, j) => j[2] < m[2] ? j : m, ["", 0, Infinity]);
   // a lâmina tem prioridade (o jaw X do MLCi costuma coincidir com a lâmina mais aberta); Shift pega o jaw
-  if (jmin[2] <= tol && (ev.shiftKey || Math.min(da, db) > tol)) {
+  const noCorpo = par >= 0 && (u <= c.mlc_a[par] + tol || u >= c.mlc_b[par] - tol);
+  const selecionando = (ev.shiftKey && E.lamSel && E.lamSel.campo === c.nome && E.lamSel.ancora && noCorpo) || ((ev.ctrlKey || ev.metaKey) && noCorpo);
+  if (!selecionando && jmin[2] <= tol && (ev.shiftKey || Math.min(da, db) > tol)) {
     E.arrasto = { jaw: jmin[0], jy: c.jaw_y.slice(), jx: c.jaw_x ? c.jaw_x.slice() : null, a: c.mlc_a.slice(), b: c.mlc_b.slice() };
   } else {
-    if (par < 0) return;
+    if (par < 0) { lamSelLimpar(); return; }
     // a lâmina pode ser pega em qualquer ponto do corpo dela (ou perto da ponta); o arrasto mantém a distância à ponta
     const noA = u <= c.mlc_a[par] + tol, noB = u >= c.mlc_b[par] - tol;
-    if (!noA && !noB) return;
+    if (!noA && !noB) { if (!ev.ctrlKey && !ev.metaKey && !ev.shiftKey) lamSelLimpar(); return; }
     let banco = noA && !noB ? "a" : !noA && noB ? "b" : (Math.abs(da - db) < 1e-6 ? (u < c.mlc_a[par] ? "a" : "b") : (da < db ? "a" : "b"));
     const ponta = banco === "a" ? c.mlc_a[par] : c.mlc_b[par];
-    E.arrasto = { par, banco, a: c.mlc_a.slice(), b: c.mlc_b.slice(), desvio: ponta - u };
+    const chave = banco + par;
+    if (ev.ctrlKey || ev.metaKey || ev.shiftKey) {            // seleção, sem mover
+      if (!E.lamSel || E.lamSel.campo !== c.nome) E.lamSel = { campo: c.nome, itens: new Set(), ancora: null };
+      const L = E.lamSel;
+      if (ev.shiftKey && L.ancora && L.ancora.banco === banco) {
+        for (let i = Math.min(L.ancora.par, par); i <= Math.max(L.ancora.par, par); i++) L.itens.add(banco + i);
+      } else if (ev.shiftKey) { L.itens.add(chave); L.ancora = { banco, par }; }
+      else { L.itens.has(chave) ? L.itens.delete(chave) : L.itens.add(chave); L.ancora = { banco, par }; }
+      ev.preventDefault(); desenharBev(); return;
+    }
+    const S = lamSelDoCampo();
+    if (S && !S.has(chave)) { E.lamSel = null; }               // clicou fora da seleção: volta a mover uma só
+    E.arrasto = { par, banco, a: c.mlc_a.slice(), b: c.mlc_b.slice(), desvio: ponta - u, grupo: S && S.has(chave) ? new Set(S) : null };
   }
   ev.preventDefault();
 }
@@ -1738,9 +1778,16 @@ function bevMove(ev) {
     A.pos = A.jaw[0] === "y" ? vv : uu;
   } else {
     const alvo = Math.round((u + (A.desvio || 0)) * 2) / 2;
-    [c.mlc_a, c.mlc_b] = acomodarLamina(A.a, A.b, A.par, A.banco, alvo);
-    A.pos = A.banco === "a" ? c.mlc_a[A.par] : c.mlc_b[A.par];
-    A.motivo = Math.abs(A.pos - alvo) > 0.25 ? motivoLimite(A.banco, alvo) : "";
+    if (A.grupo) {
+      const orig = A.banco === "a" ? A.a[A.par] : A.b[A.par]; let pior;
+      [c.mlc_a, c.mlc_b, pior] = moverGrupo(A.a, A.b, A.grupo, alvo - orig);
+      A.pos = A.banco === "a" ? c.mlc_a[A.par] : c.mlc_b[A.par]; A.delta = alvo - orig;
+      A.motivo = pior > 0.25 ? "alguma lâmina da seleção parou no limite (gap, vizinha ou fim de curso)" : "";
+    } else {
+      [c.mlc_a, c.mlc_b] = acomodarLamina(A.a, A.b, A.par, A.banco, alvo);
+      A.pos = A.banco === "a" ? c.mlc_a[A.par] : c.mlc_b[A.par];
+      A.motivo = Math.abs(A.pos - alvo) > 0.25 ? motivoLimite(A.banco, alvo) : "";
+    }
   }
   desenharBev();
 }
@@ -1756,7 +1803,10 @@ function bevSolta() {
   if (A.pos === undefined) { desenharBev(); return; }
   if (A.motivo) aviso(`Lâmina ${A.banco.toUpperCase()}${A.par + 1}: ${A.motivo}`);
   tentar(async () => {
-    const corpo = A.jaw ? { jaw: A.jaw, pos: A.pos } : { par: A.par, banco: A.banco, pos: A.pos };
+    const corpo = A.jaw ? { jaw: A.jaw, pos: A.pos }
+      : A.grupo ? { laminas: [...A.grupo].map(k => ({ banco: k[0], par: +k.slice(1) })).sort((p, q) => p.par - q.par)
+          .map(x => ({ ...x, pos: (x.banco === "a" ? A.a[x.par] : A.b[x.par]) + A.delta })) }
+      : { par: A.par, banco: A.banco, pos: A.pos };
     try { atualizar(await api("POST", `/api/${E.sid}/campo/${encodeURIComponent(c.nome)}/lamina`, corpo)); }
     catch (e) { c.mlc_a = A.a; c.mlc_b = A.b; if (A.jy) c.jaw_y = A.jy; if (A.jx) c.jaw_x = A.jx; desenharBev(); throw e; }
   });
@@ -1846,14 +1896,14 @@ async function desenharWorkflow() {
   const imgs = p.tcs.map(t => `<div class="wf-item"><span class="wf-mod">TC</span><button class="pequeno" data-wf-caso="${esc(t.caso)}" title="abre a imagem com as estruturas mais recentes, sem plano">${esc(dtc(t.data_tc))}</button>
       <span class="pequeno-txt">${t.cortes ? t.cortes + " cortes · " : ""}${esc(t.estado || "")}${t.estruturas_aprovadas ? " · estruturas aprovadas" : ""}</span></div>`).join("")
     + (r.secundaria ? `<div class="wf-item"><span class="wf-mod">${esc(r.secundaria.modalidade || "2ª")}</span><span>imagem secundária (fusão) carregada</span></div>` : "");
-  const sess = daSessao.map(x => `<div class="wf-item${x.rotulo === rotAtual ? " atual" : ""}"><span class="wf-mod">plano</span>
+  const sess = daSessao.map(x => `<div class="wf-item${x.rotulo === rotAtual ? " atual" : ""}" data-pl-origem="sessao" data-pl-rot="${esc(x.rotulo)}" data-pl-estado="${esc(x.estado || "")}"><span class="wf-mod">plano</span>
       <button class="pequeno" data-wf-trocar="${esc(x.rotulo)}" ${x.rotulo === rotAtual ? "disabled" : ""}>${esc(x.rotulo)}</button>
       <span class="pequeno-txt">${esc(x.tecnica || "")} · ${esc(x.estado || "")}${x.rotulo === rotAtual ? " · aberto" : " · nesta sessão"}</span></div>`).join("");
   const nomesSess = new Set(daSessao.map(x => x.rotulo));
-  const autos = p.tcs.flatMap(t => t.planos.filter(x => !nomesSess.has(x.rotulo)).map(x => `<div class="wf-item"><span class="wf-mod">plano</span>
+  const autos = p.tcs.flatMap(t => t.planos.filter(x => !nomesSess.has(x.rotulo)).map(x => `<div class="wf-item" data-pl-origem="auto" data-pl-rot="${esc(x.rotulo)}" data-pl-caso="${esc(t.caso)}" data-pl-estado="${esc(x.estado || "")}"><span class="wf-mod">plano</span>
       <button class="pequeno" data-wf-auto="${esc(t.caso)}" data-plano="${esc(x.rotulo)}" ${x.arquivo ? "" : "disabled"}>${esc(x.rotulo)}</button>
       <span class="pequeno-txt">automático · ${esc(x.tecnica || "")} · ${esc(x.estado || "")} · TC de ${esc(dtc(t.data_tc))}</span></div>`)).join("");
-  const guard = p.planos_salvos.filter(x => !nomesSess.has(x.rotulo)).map(x => `<div class="wf-item"><span class="wf-mod">plano</span>
+  const guard = p.planos_salvos.filter(x => !nomesSess.has(x.rotulo)).map(x => `<div class="wf-item" data-pl-origem="salvo" data-pl-rot="${esc(x.rotulo)}" data-pl-arq="${esc(x.arquivo)}" data-pl-chave="${esc(chave(x.arquivo) || "")}" data-pl-estado="${esc(x.estado || "")}"><span class="wf-mod">plano</span>
       <button class="pequeno" data-wf-salvo="${esc(x.arquivo)}">${esc(x.rotulo)}</button>
       <span class="pequeno-txt">${esc(x.estado || "")} · salvo em ${data(x.atualizado)}</span>
       ${chave(x.arquivo) ? `<button class="pequeno perigo" data-wf-apagar="${esc(chave(x.arquivo))}" data-rot="${esc(x.rotulo)}" title="apaga este plano salvo (vai para a lixeira; pede a senha)">🗑</button>` : ""}</div>`).join("");
@@ -1865,6 +1915,7 @@ async function desenharWorkflow() {
   $$("#wf [data-wf-auto]").forEach(b => b.onclick = () => tentar(async () => abrirCaso(await api("POST", `/api/casos/${encodeURIComponent(b.dataset.wfAuto)}/abrir`, { plano: b.dataset.plano }, "Abrindo o plano…"))));
   $$("#wf [data-wf-salvo]").forEach(b => b.onclick = () => tentar(async () => abrirCaso(await api("POST", "/api/caso/abrir", { arquivo: b.dataset.wfSalvo }, "Abrindo o plano…"))));
   $$("#wf [data-wf-trocar]").forEach(b => b.onclick = () => { $("#plano-sel").value = b.dataset.wfTrocar; $("#plano-sel").onchange(); });
+  $$("#wf [data-pl-origem]").forEach(d => d.addEventListener("contextmenu", (ev) => { ev.preventDefault(); menuPlano(ev, d.dataset); }));
   $$("#wf [data-wf-apagar]").forEach(b => b.onclick = () => tentar(async () => {
     const v = await modal("Apagar plano salvo", `<p>${esc(b.dataset.rot)}</p><p class="pequeno-txt">O arquivo vai para a lixeira da pasta de dados (recuperável) e sai da lista. Planos aprovados não são apagados.</p>
       <label>Senha<input name="senha" type="password"></label>`, { ok: "Apagar" });
@@ -2201,6 +2252,8 @@ async function acao(a) {
     case "apagar-salvos-antigo": abaEsquerda("caso"); $(".aba[data-aba=abrir]").click(); await listarPlanos();
       aviso("Escolha o plano na lista e clique em Apagar…", true); break;
     case "salvar": clicar("#b-salvar"); break;
+    case "salvar-como": await salvarComo(); break;
+    case "estender-ct": await estenderCt(); break;
     case "apagar-plano": await apagarPlanoAtual(); break;
     case "relatorio": clicar("#b-relatorio"); break;
     case "rel-medico": clicar("#b-rel-medico"); break;
@@ -2459,6 +2512,87 @@ async function assistente(textoIni) {
   }
   if (r2.criar.length) atualizar(await api("GET", `/api/${E.sid}`)); else listarObjetivos();
   abaEsquerda("otim");
+}
+
+// ---- estender a TC repetindo o último corte de cada extremidade
+async function estenderCt() {
+  const r0 = E.resumo; if (!r0 || !r0.ct) throw new Error("Abra uma TC primeiro");
+  if (r0.tipo !== "ct") throw new Error("Só em TC de paciente");
+  const n = r0.ct.z[2], dz = n > 1 ? Math.abs(r0.ct.z[1] - r0.ct.z[0]) / (n - 1) : 0;
+  const v = await modal("Estender a TC", `<p class="pequeno-txt">Acrescenta cortes repetindo o último corte daquela extremidade, na mesma grade e
+    no mesmo passo${dz ? ` (${dz.toFixed(1)} mm por corte)` : ""}. O contorno externo acompanha; os outros contornos não mudam.
+    A TC tem ${n} cortes. Use antes de criar o plano.</p>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><label>Cortes no sentido da cabeça<input name="cabeca" type="number" min="0" max="150" step="1" value="0"></label>
+    <label>Cortes no sentido dos pés<input name="pes" type="number" min="0" max="150" step="1" value="0"></label></div>
+    <p class="pequeno-txt">Os cortes novos ficam gravados na pasta do caso, marcados como estendidos (cópia), e são imagem repetida,
+    não anatomia real: servem para o cálculo não tratar como ar o que é paciente.</p>`, { ok: "Estender" });
+  if (!v) return;
+  const cab = Math.round(+v.cabeca || 0), pes = Math.round(+v.pes || 0);
+  if (cab <= 0 && pes <= 0) throw new Error("Informe quantos cortes acrescentar");
+  const r = await api("POST", `/api/${E.sid}/ct/estender`, { cabeca: cab, pes }, "Estendendo a TC…");
+  E.imgs = {}; E.sobre = {}; E.bev = null;
+  E.idx.axial = Math.min(r.ct.z[2] - 1, E.idx.axial + pes);        // fica no mesmo corte anatômico
+  atualizar(r); carregarCortes();
+  aviso(`TC estendida: agora ${r.ct.z[2]} cortes`, true);
+}
+
+// ---- plano: salvar como, e o menu do botão direito (abrir, renomear, copiar, excluir)
+async function salvarComo() {
+  const p = E.resumo && E.resumo.plano;
+  if (!p) throw new Error("Nenhum plano aberto");
+  const v = await modal("Salvar como", `<label>Nome da cópia<input name="rotulo" maxlength="16" value="${esc((p.rotulo + "_2").slice(0, 16))}"></label>
+    <div class="pequeno-txt">Grava uma cópia deste plano com outro nome (rascunho, sem a aprovação) e passa a trabalhar nela.
+    O plano ${esc(p.rotulo)} continua como está.</div>`, { ok: "Salvar cópia" });
+  if (!v) return;
+  const r = await api("POST", `/api/${E.sid}/plano/copiar`, { rotulo: v.rotulo, salvar: true }, "Salvando a cópia…");
+  E.campoSel = null; atualizar(r); preencherPrescricao(r); await listarPlanos();
+  aviso(`Cópia salva como ${v.rotulo}`, true);
+}
+async function trazerPlano(d) {
+  // deixa o plano do item (da sessão, salvo ou automático) como o plano atual
+  const atual = E.resumo && E.resumo.plano && E.resumo.plano.rotulo;
+  if (d.plOrigem === "sessao") {
+    if (d.plRot === atual) return;
+    const r = await api("POST", `/api/${E.sid}/plano/trocar`, { rotulo: d.plRot }, "Trocando de plano…");
+    E.campoSel = null; atualizar(r); preencherPrescricao(r);
+  } else if (d.plOrigem === "salvo") abrirCaso(await api("POST", "/api/caso/abrir", { arquivo: d.plArq }, "Abrindo o plano…"));
+  else abrirCaso(await api("POST", `/api/casos/${encodeURIComponent(d.plCaso)}/abrir`, { plano: d.plRot }, "Abrindo o plano…"));
+}
+function menuPlano(ev, d) {
+  const atual = E.resumo && E.resumo.plano && E.resumo.plano.rotulo;
+  const rasc = !d.plEstado || d.plEstado === "RASCUNHO";
+  menuContexto(ev, [
+    { t: "Abrir", off: d.plOrigem === "sessao" && d.plRot === atual, f: () => trazerPlano(d) },
+    "-",
+    { t: "Renomear…", off: !rasc, f: async () => {
+      const v = await modal(`Renomear o plano ${d.plRot}`, `<label>Novo nome<input name="rotulo" maxlength="16" value="${esc(d.plRot)}"></label>
+        <div class="pequeno-txt">Se o plano já estava salvo, o arquivo passa a ter o nome novo.</div>`, { ok: "Renomear" });
+      if (!v || !v.rotulo.trim() || v.rotulo.trim() === d.plRot) return;
+      await trazerPlano(d);
+      const r = await api("POST", `/api/${E.sid}/plano/renomear`, { rotulo: v.rotulo.trim() }, "Renomeando…");
+      atualizar(r); preencherPrescricao(r); await listarPlanos(); aviso(`Plano renomeado para ${v.rotulo.trim()}`, true);
+    } },
+    { t: "Copiar…", f: async () => {
+      const v = await modal(`Copiar o plano ${d.plRot}`, `<label>Nome da cópia<input name="rotulo" maxlength="16" value="${esc((d.plRot + "_2").slice(0, 16))}"></label>
+        <label class="linha"><input type="checkbox" name="salvar" checked> já salvar a cópia</label>
+        <div class="pequeno-txt">A cópia é um rascunho com os mesmos campos, prescrição e opções (sem a aprovação).</div>`, { ok: "Copiar" });
+      if (!v) return;
+      await trazerPlano(d);
+      const r = await api("POST", `/api/${E.sid}/plano/copiar`, { rotulo: v.rotulo, salvar: !!v.salvar }, "Copiando…");
+      E.campoSel = null; atualizar(r); preencherPrescricao(r); await listarPlanos(); aviso(`Plano copiado como ${v.rotulo}`, true);
+    } },
+    "-",
+    { t: rasc ? "Excluir…" : "Excluir (plano aprovado: desaprove antes)", off: !rasc || (d.plOrigem === "salvo" && !d.plChave) || d.plOrigem === "auto", f: async () => {
+      const v = await modal(`Excluir o plano ${d.plRot}`, `<p class="pequeno-txt">O plano sai da lista e o arquivo salvo, se houver, vai para a lixeira
+        da pasta de dados (recuperável). A ação fica na auditoria.</p><label>Senha<input name="senha" type="password"></label>`, { ok: "Excluir" });
+      if (!v) return;
+      if (d.plOrigem === "sessao") {
+        const r = await api("POST", `/api/${E.sid}/plano/apagar`, { rotulo: d.plRot, senha: v.senha }, "Excluindo…");
+        E.campoSel = null; atualizar(r); preencherPrescricao(r);
+      } else await api("POST", "/api/planos/apagar", { chave: d.plChave, senha: v.senha }, "Excluindo…");
+      await listarPlanos(); aviso(`Plano ${d.plRot} excluído`, true);
+    } },
+  ]);
 }
 
 // ---- apagar planos
