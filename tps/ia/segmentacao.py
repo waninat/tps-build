@@ -130,12 +130,25 @@ def dispositivo_preferido() -> str:
         return "auto"
 
 
+def _preferencias() -> dict:
+    try:
+        d = yaml.safe_load(_arq_pref().read_text(encoding="utf-8")) or {}
+        return d if isinstance(d, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def mamas_regiao_preferida() -> bool:
+    """Rede das mamas só na região das mamas (mais rápida, resultado um pouco diferente). Padrão: não."""
+    return bool(_preferencias().get("mamas_regiao", False))
+
+
 def definir_dispositivo(v: str) -> str:
     v = str(v or "auto").lower()
     if v not in ("auto", "gpu", "cpu"):
         raise ValueError("Dispositivo: auto, gpu ou cpu")
     _arq_pref().parent.mkdir(parents=True, exist_ok=True)
-    _arq_pref().write_text(yaml.safe_dump({"dispositivo": v}), encoding="utf-8")
+    _arq_pref().write_text(yaml.safe_dump({**_preferencias(), "dispositivo": v}), encoding="utf-8")
     return v
 
 
@@ -145,6 +158,33 @@ def estado() -> dict:
             "motivo": None if exe else "Segmentação automática não instalada: menu Ferramentas > Segmentação automática de órgãos… (ou menu Iniciar > TPS > Instalar segmentação automática)",
             "orgaos": [{"id": k, "nome": ORGAOS[k][0], "grupo": g} for g, ks in GRUPOS.items() for k in ks],
             "dispositivo": dispositivo_preferido()}
+
+
+def desligar_estatisticas() -> bool:
+    """O TotalSegmentator, por padrão, avisa os autores a cada rodada (tarefa, versão, sistema — nada do paciente)
+    em stats.totalsegmentator.com. Num programa de clínica isso fica desligado; sem internet, ainda poupa a espera
+    da tentativa. Devolve True se o arquivo de configuração ficou com o envio desligado."""
+    import json
+    import random
+    import string
+    try:
+        pasta = Path(os.environ["TOTALSEG_HOME_DIR"]) if os.environ.get("TOTALSEG_HOME_DIR") \
+            else Path.home() / ".totalsegmentator"
+        arq = pasta / "config.json"
+        if arq.exists():
+            cfg = json.loads(arq.read_text(encoding="utf-8"))
+            if not isinstance(cfg, dict):
+                return False
+        else:
+            pasta.mkdir(parents=True, exist_ok=True)
+            cfg = {"totalseg_id": "totalseg_" + "".join(random.choices(string.ascii_uppercase + string.digits, k=8)),
+                   "prediction_counter": 0}
+        if cfg.get("send_usage_stats") is not False:
+            cfg["send_usage_stats"] = False
+            arq.write_text(json.dumps(cfg, indent=4), encoding="utf-8")
+        return True
+    except Exception:  # noqa: BLE001  (sem permissão de escrita etc.: a segmentação roda do mesmo jeito)
+        return False
 
 
 class FaltaDeMemoria(RuntimeError):
@@ -256,8 +296,12 @@ def caixa_das_mamas(pulmoes_xyz, x, y, z, recorte_corpo, lateral_mm: float = 130
     """Fatias (z, y, x) da região das mamas, a partir dos pontos dos contornos dos pulmões: em z, a altura dos
     pulmões com folga (6 cm acima do ápice: a rede marca até a região infraclavicular); em x, a largura dos pulmões
     mais 13 cm de cada lado (a mama deitada cai para o lado); em y, da pele anterior até 5 cm atrás do meio dos
-    pulmões (paciente em decúbito dorsal: anterior = y menor). Com caixa mais justa a rede perdia a periferia e a
-    mama acabada mudava (Dice 0,96 contra a da TC inteira)."""
+    pulmões (paciente em decúbito dorsal: anterior = y menor).
+
+    Medido num caso (2 núcleos): a rede das mamas cai de 294 s para 194 s, mas a mama acabada fica a Dice 0,98 e
+    0,96 da obtida com a TC inteira (com o recorte só na caixa do paciente: 0,99 e 0,98) — a rede não responde
+    igual quando a caixa muda. Como o acabamento da mama foi calibrado contra contorno manual com a TC inteira,
+    este recorte é opcional (`mamas_regiao: true` em <pasta de dados>/ia/preferencias.yaml)."""
     import numpy as np
     sj, si = recorte_corpo
     p = np.asarray(pulmoes_xyz, float)
@@ -301,6 +345,7 @@ def segmentar(arquivos_ct: list[Path], orgaos: list[str], rapido: bool = True, t
         tarefas.setdefault(ORGAOS[o][1], set()).update(ORGAOS[o][2])
         if APOIO.get(o):
             tarefas.setdefault("total", set()).update(APOIO[o])
+    desligar_estatisticas()
     tmp = Path(tempfile.mkdtemp(prefix="tps_ia_"))
     try:
         ent = tmp / "ct"
@@ -329,11 +374,13 @@ def segmentar(arquivos_ct: list[Path], orgaos: list[str], rapido: bool = True, t
         out: dict[str, list] = {}
 
         def entrada_da_tarefa(tarefa: str) -> Path:
-            """A rede das mamas é de alta resolução e, na CPU, é de longe a etapa mais demorada: recebe só a região
-            onde a mama pode estar (metade anterior do tórax, na altura dos pulmões), não a TC inteira."""
+            """A rede das mamas é de alta resolução e, na CPU, é de longe a etapa mais demorada. Com a preferência
+            `mamas_regiao` ligada, recebe só a região onde a mama pode estar (parte anterior do tórax, na altura
+            dos pulmões): 1,5× mais rápida, mas a mama acabada muda um pouco (ver `caixa_das_mamas`); por isso vem
+            desligada."""
             if ent_rot is None:
                 return entrada_dicom()
-            if tarefa != "breasts":
+            if tarefa != "breasts" or not mamas_regiao_preferida():
                 return ent_rot
             import numpy as np
             pts = [np.concatenate(out[c]) for c in _PULMOES if out.get(c)]

@@ -75,26 +75,40 @@ recebe a lista (`laminas: [{par, banco, pos}]`) e aplica as mesmas regras mecân
 
 ### Contorno automático
 
-Medido na TC de tórax de 123 cortes, CPU de 2 núcleos:
+Medido na TC de tórax de 123 cortes (512², 3 mm), CPU de 2 núcleos, pedindo coração, pulmões, medula, esôfago,
+traqueia, grandes vasos e as duas mamas:
 
 | Etapa | Antes | Agora |
 |---|---|---|
-| rede geral (16 classes de tórax) | 3 rodadas de ~51 s, a 2ª morria por memória | 1 rodada, 45 s |
-| rede das mamas (alta resolução) | 476 s | ver abaixo |
-| corpo na resolução do CT (acabamento) | 31 s | 0,1 s |
+| rede geral (16 classes de tórax) | 3 rodadas de ~51 s; a 2ª morria por memória | 1 rodada, 45 s |
+| rede das mamas (alta resolução) | 476 s | 294 s |
+| acabamento no TPS (mamas, coração, pulmões, revisão) | 220 s | 24 s |
+| **total** | **~14 min** (quando não faltava memória) | **~6 min** |
 
-- O TPS agora entrega o volume já lido (NIfTI, recortado na caixa do paciente) e recebe **um volume de rótulos**
-  em vez de um RTSTRUCT por grupo de 8 classes: a conversão para RTSTRUCT era o que gastava memória e obrigava a
-  repetir a rede. Leitura e escrita do NIfTI são do próprio TPS (`ler_rotulos`, `gravar_nifti`), sem biblioteca
-  nova. Se a versão instalada não devolver a tabela de rótulos, vale o caminho antigo.
-- A rede das mamas recebe só a região onde a mama pode estar (`caixa_das_mamas`: altura dos pulmões com folga,
-  largura dos pulmões + 9 cm de cada lado, da pele anterior até 3 cm atrás do meio dos pulmões).
-- Instalação: o PyTorch atual removeu uma função que o `timm` fixado pela rede ainda usa, e a segmentação morria
-  ao abrir. O instalador confere se a rede importa e, se não, atualiza o `timm`; a mensagem de erro agora diz para
-  reinstalar.
+- **Volume de rótulos.** O TPS entrega o volume já lido (NIfTI, recortado na caixa do paciente) e recebe um único
+  volume de rótulos, em vez de um RTSTRUCT por grupo de 8 classes: a conversão para RTSTRUCT era o que gastava
+  memória e obrigava a repetir a rede. Leitura e escrita do NIfTI são do próprio TPS (`ler_rotulos`,
+  `gravar_nifti`), sem biblioteca nova; os contornos saem da máscara da rede sem perda (conferido: rasterizar o
+  contorno devolve a máscara). Se a versão instalada não devolver a tabela de rótulos, vale o caminho antigo; se
+  faltar memória com muitas classes, repete em grupos de 8.
+- **Mamas.** O ganho da rede das mamas (476 → 294 s) vem de receber o volume recortado na caixa do paciente; a
+  mama acabada fica a Dice 0,99 (E) e 0,98 (D) da obtida pelo caminho antigo. Há um recorte mais justo, só a
+  região das mamas (`caixa_das_mamas`), que leva a 194 s — mas aí a mama acabada cai para 0,98 e 0,96 da original
+  (a rede não responde igual quando a caixa muda), e o acabamento foi calibrado contra contorno manual com a TC
+  inteira. Fica **desligado**; liga-se com `mamas_regiao: true` em `<pasta de dados>/ia/preferencias.yaml`.
+- **Acabamento** (`posprocessamento.mama_ate_parede`, `Sessao._estrutura_de_volume`), com resultado idêntico voxel
+  a voxel ao de antes: casco convexo pelos extremos de cada linha (30× mais rápido que triangular todos os
+  pontos); a "sombra" do músculo espalhada só a partir dos pontos da parede que têm músculo (era uma dilatação em
+  tons de cinza da imagem inteira, 1,1 s por corte); a caixa torácica calculada uma vez para os dois lados;
+  dilatação/erosão de 18 mm pela transformada de distância; suavização e preenchimento só na caixa da estrutura.
+- **Instalação.** O PyTorch atual removeu uma função que o `timm` fixado pela rede ainda usa, e a segmentação
+  morria ao abrir. O instalador confere se a rede importa e, se não, atualiza o `timm`; a mensagem de erro agora
+  diz para reinstalar.
+- **Estatísticas de uso desligadas.** O TotalSegmentator avisa os autores a cada rodada (tarefa, versão, sistema;
+  nada do paciente). O TPS desliga isso no arquivo de configuração dele antes de rodar.
 - **Placa de vídeo**: já é aceita (instalação com a opção GPU NVIDIA; Ferramentas › Segmentação automática ›
-  dispositivo). É onde está o ganho grande para as mamas: a rede de alta resolução leva minutos na CPU e dezenas
-  de segundos numa placa de 8 GB.
+  dispositivo). É onde está o ganho grande que resta para as mamas: a rede de alta resolução leva minutos na CPU e
+  dezenas de segundos numa placa de 8 GB. Não foi medido aqui (este ambiente não tem placa).
 
 ### Cálculo
 

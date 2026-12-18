@@ -258,3 +258,18 @@ def test_nifti_gravado_pelo_tps_e_recortes(tmp_path):
     assert y[sj2][-1] <= -50.0 + 50.0 + 1e-6 and y[sj2][0] == y[sj.start]          # só a parte anterior
     assert z[sk][0] == z[0]                                                         # folga abaixo dos pulmões
     assert z[sk][-1] >= 60.0 + 20.0 and x[si2][0] == x[si.start] and x[si2][-1] == x[si.stop - 1]
+
+
+def test_segmentador_nao_envia_estatisticas(tmp_path, monkeypatch):
+    import json
+
+    from tps.ia import segmentacao as IA
+    monkeypatch.setenv("TOTALSEG_HOME_DIR", str(tmp_path / "ts"))
+    assert IA.desligar_estatisticas()
+    cfg = json.loads((tmp_path / "ts" / "config.json").read_text())
+    assert cfg["send_usage_stats"] is False and cfg["totalseg_id"].startswith("totalseg_") and cfg["prediction_counter"] == 0
+    (tmp_path / "ts" / "config.json").write_text(json.dumps({"totalseg_id": "totalseg_ABC", "send_usage_stats": True,
+                                                             "prediction_counter": 7, "license_number": "x"}))
+    assert IA.desligar_estatisticas()
+    cfg = json.loads((tmp_path / "ts" / "config.json").read_text())
+    assert cfg == {"totalseg_id": "totalseg_ABC", "send_usage_stats": False, "prediction_counter": 7, "license_number": "x"}
