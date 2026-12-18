@@ -255,6 +255,6 @@ def test_nifti_gravado_pelo_tps_e_recortes(tmp_path):
     # região das mamas: pulmões de x −50..50, y −90..−10, z 0..60
     pul = np.array([[xx, yy, zz] for xx in (-50.0, 50.0) for yy in (-90.0, -10.0) for zz in (0.0, 30.0, 60.0)] * 2)
     sk, sj2, si2 = IA.caixa_das_mamas(pul, x, y, z, (sj, si))
-    assert y[sj2][-1] <= -50.0 + 30.0 + 1e-6 and y[sj2][0] == y[sj.start]          # só a metade anterior
-    assert z[sk][0] <= -30.0 + 1e-6 or z[sk][0] <= 0.0 - 44.0 + 3.0                 # folga abaixo dos pulmões
+    assert y[sj2][-1] <= -50.0 + 50.0 + 1e-6 and y[sj2][0] == y[sj.start]          # só a parte anterior
+    assert z[sk][0] == z[0]                                                         # folga abaixo dos pulmões
     assert z[sk][-1] >= 60.0 + 20.0 and x[si2][0] == x[si.start] and x[si2][-1] == x[si.stop - 1]

@@ -59,8 +59,28 @@ def campo_suave(m: np.ndarray, passo: tuple, sigma_mm: float) -> tuple[np.ndarra
 
 def processar(m: np.ndarray, passo: tuple, voxel_cc: float, suavizar_mm: float = 0.0, fechar_mm: float = 0.0,
               abrir_mm: float = 0.0, encher: bool = False, ilhas_cc: float = 0.0, so_maior: bool = False):
-    """Aplica as operações na ordem: fechar → abrir → preencher → ilhas → suavizar. Devolve (campo, nível)."""
+    """Aplica as operações na ordem: fechar → abrir → preencher → ilhas → suavizar. Devolve (campo, nível).
+
+    Trabalha só na caixa da estrutura, com folga para os raios e para a gaussiana (4 sigmas): o resultado é o
+    mesmo do volume inteiro e o tempo deixa de depender do tamanho da TC."""
     m = m.astype(bool)
+    if m.ndim == 3 and m.any():
+        folga = [int(np.ceil((fechar_mm + abrir_mm + 4.0 * max(suavizar_mm, 0.0)) / p)) + 3 for p in passo]
+        cx = []
+        for eixo in range(3):
+            idx = np.nonzero(m.any(axis=tuple(a for a in range(3) if a != eixo)))[0]
+            cx.append(slice(max(int(idx[0]) - folga[eixo], 0), min(int(idx[-1]) + folga[eixo] + 1, m.shape[eixo])))
+        cx = tuple(cx)
+        if any(c.stop - c.start < s for c, s in zip(cx, m.shape)):
+            f, nivel = _processar(m[cx], passo, voxel_cc, suavizar_mm, fechar_mm, abrir_mm, encher, ilhas_cc, so_maior)
+            campo = np.zeros(m.shape, np.float32)
+            campo[cx] = f
+            return campo, nivel
+    return _processar(m, passo, voxel_cc, suavizar_mm, fechar_mm, abrir_mm, encher, ilhas_cc, so_maior)
+
+
+def _processar(m: np.ndarray, passo: tuple, voxel_cc: float, suavizar_mm: float, fechar_mm: float, abrir_mm: float,
+               encher: bool, ilhas_cc: float, so_maior: bool):
     if fechar_mm > 0:
         b = _bola(fechar_mm, passo)
         pad = [(s // 2 + 1,) * 2 for s in b.shape]

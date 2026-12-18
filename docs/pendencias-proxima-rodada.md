@@ -9,6 +9,8 @@ Itens pedidos para implementar juntos, quando a lista fechar. Não implementar a
 2. **Workflow: apagar com o botão direito** — na aba Workflow, clicar com o botão direito numa imagem (TC etc.) ou
    num plano abre a opção de apagar aquele item. Vale para os dois tipos. (Hoje só o plano salvo tem a lixeira; a
    imagem só se apaga pela janela de pacientes. Anotado em 04/12/2026.)
+   *Parte do plano feita em 18/12 (botão direito no plano: abrir, renomear, copiar, excluir — pedido à parte);
+   falta a imagem.*
 3. **Receptor DICOM: deixar claro o que está acontecendo** (08/12/2026, a partir de uma TC enviada do tomógrafo que
    "não apareceu"):
    - registrar no log cada série que chega pelo receptor (quantos arquivos, paciente), não só quando vira caso;

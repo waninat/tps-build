@@ -147,6 +147,10 @@ def estado() -> dict:
             "dispositivo": dispositivo_preferido()}
 
 
+class FaltaDeMemoria(RuntimeError):
+    """O sistema encerrou a rede (no Linux, sinal 9): quase sempre memória."""
+
+
 def _rodar(exe: Path, ent: Path, saida: Path, tarefa: str, classes: list[str], rapido: bool, tempo_max_s: int,
            dispositivo: str | None, rotulos: bool = False) -> Path:
     """rotulos=True: um único volume de rótulos (NIfTI) em vez do RTSTRUCT — bem menos memória e tempo, e todas as
@@ -183,8 +187,12 @@ def _rodar(exe: Path, ent: Path, saida: Path, tarefa: str, classes: list[str], r
         err = ""
     out = ""
     if pr.returncode is not None and pr.returncode < 0:
-        raise RuntimeError(f"Segmentação automática ({tarefa}) foi encerrada pelo sistema (sinal {-pr.returncode}): "
+        raise FaltaDeMemoria(f"Segmentação automática ({tarefa}) foi encerrada pelo sistema (sinal {-pr.returncode}): "
                            "provável falta de memória — feche outros programas ou segmente menos órgãos por vez")
+    if pr.returncode != 0 and any(m in err for m in ("MemoryError", "not enough memory", "DefaultCPUAllocator",
+                                                      "Unable to allocate", "paging file")):
+        raise FaltaDeMemoria(f"Segmentação automática ({tarefa}) parou por falta de memória — feche outros "
+                             "programas ou segmente menos órgãos por vez")
     if rotulos:
         rs = saida if saida.exists() else next(iter(sorted(saida.parent.glob(saida.name.split(".")[0] + "*.nii*"))), None)
     else:
@@ -243,11 +251,13 @@ def recorte_do_corpo(hu, x, y, corpo=None, margem_mm: float = 20.0):
             slice(max(ii[0] - mi, 0), min(ii[-1] + mi + 1, hu.shape[2])))
 
 
-def caixa_das_mamas(pulmoes_xyz, x, y, z, recorte_corpo, lateral_mm: float = 90.0, acima_mm: float = 25.0,
-                    abaixo_mm: float = 45.0, atras_mm: float = 30.0):
+def caixa_das_mamas(pulmoes_xyz, x, y, z, recorte_corpo, lateral_mm: float = 130.0, acima_mm: float = 60.0,
+                    abaixo_mm: float = 45.0, atras_mm: float = 50.0):
     """Fatias (z, y, x) da região das mamas, a partir dos pontos dos contornos dos pulmões: em z, a altura dos
-    pulmões com folga; em x, a largura dos pulmões mais 9 cm de cada lado (a mama deitada cai para o lado); em y,
-    da pele anterior até 3 cm atrás do meio dos pulmões (paciente em decúbito dorsal: anterior = y menor)."""
+    pulmões com folga (6 cm acima do ápice: a rede marca até a região infraclavicular); em x, a largura dos pulmões
+    mais 13 cm de cada lado (a mama deitada cai para o lado); em y, da pele anterior até 5 cm atrás do meio dos
+    pulmões (paciente em decúbito dorsal: anterior = y menor). Com caixa mais justa a rede perdia a periferia e a
+    mama acabada mudava (Dice 0,96 contra a da TC inteira)."""
     import numpy as np
     sj, si = recorte_corpo
     p = np.asarray(pulmoes_xyz, float)
@@ -349,10 +359,19 @@ def segmentar(arquivos_ct: list[Path], orgaos: list[str], rapido: bool = True, t
             try:
                 lotes = [todas[i:i + MAX_CLASSES_ROTULOS] for i in range(0, len(todas), MAX_CLASSES_ROTULOS)]
                 parcial: dict[str, list] = {}
-                for n, lote in enumerate(lotes):
-                    arq = _rodar(exe, entrada_da_tarefa(tarefa),
-                                 tmp / f"{tarefa}_r{n}.nii.gz", tarefa, lote, rapido, tempo_max_s, dispositivo,
-                                 rotulos=True)
+                n = 0
+                while lotes:
+                    lote = lotes.pop(0)
+                    n += 1
+                    try:
+                        arq = _rodar(exe, entrada_da_tarefa(tarefa), tmp / f"{tarefa}_r{n}.nii.gz", tarefa, lote,
+                                     rapido, tempo_max_s, dispositivo, rotulos=True)
+                    except FaltaDeMemoria:
+                        if tarefa != "total" or len(lote) <= MAX_CLASSES:
+                            raise
+                        # computador com pouca memória livre: repete em grupos menores (mais rodadas, menos pico)
+                        lotes = [lote[i:i + MAX_CLASSES] for i in range(0, len(lote), MAX_CLASSES)] + lotes
+                        continue
                     for nome, cont in contornos_de_rotulos(arq, lote).items():
                         parcial.setdefault(nome, []).extend(cont)
                 for nome, cont in parcial.items():

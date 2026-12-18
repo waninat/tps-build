@@ -306,7 +306,7 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
                     posterior_mm: float = 6.0, costela_mm: float = 18.0, hu_osso: float = 150.0,
                     musculo_mm: float = 4.0, alcance_mm: float = 12.0, topo_frac: float = 0.5,
                     pele_mm: float = 8.0, hu_musculo: float = -10.0, peitoral_mm: float = 40.0, peitoral_abaixo_mm: float = 30.0, intercostal_mm: float = 3.0, fundo_mm: float = 6.0,
-                    faixa_mm: float = 20.0) -> np.ndarray:
+                    faixa_mm: float = 20.0, memoria: dict | None = None) -> np.ndarray:
     """Mama como se desenha no planejamento: todo o tecido entre a pele e a parede torácica. SRS-CON-046.
 
     A rede marca a glândula; quem contorna leva da pele até a face externa das costelas, da borda do esterno até a
@@ -333,23 +333,26 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
     lado_ok = (x > x_meio + medial_mm) if lado == "e" else (x < x_meio - medial_mm)      # +x = esquerda do paciente
     ks = np.nonzero(mama_ia.any(axis=(1, 2)))[0]
     kd = np.nonzero(dentro.any(axis=(1, 2)))[0]
-    d18 = _disco(costela_mm, dy, dx)
     dm = _disco(musculo_mm, dy, dx) if musculo_mm > 0 else None
     # a caixa é seguida corte a corte a partir do meio do tórax: as costelas de um corte ficam junto da caixa do
     # corte vizinho, mesmo onde os órgãos de `dentro` já não ocupam a largura toda (abaixo dos pulmões)
     k_ini = int(kd[np.argmax(dentro[kd].sum(axis=(1, 2)))])
     ka, kb = min(int(ks.min()), k_ini), max(int(ks.max()), k_ini)
-    cx_: dict[int, np.ndarray] = {}
+    # a caixa torácica é a mesma para os dois lados: `memoria` (um dict de quem chama) guarda os cortes já feitos
+    cx_: dict[int, np.ndarray] = memoria.setdefault(("caixa", k_ini, costela_mm, hu_osso), {}) \
+        if memoria is not None else {}
     for k in [k_ini] + list(range(k_ini + 1, kb + 1)) + list(range(k_ini - 1, ka - 1, -1)):
+        if k in cx_:
+            continue
         viz = cx_.get(k - 1 if k > k_ini else k + 1)
         nucleo = _casco(dentro[k]) if dentro[k].any() else np.zeros_like(dentro[k])
         if viz is not None:
-            perto = ndimage.binary_dilation(viz, structure=d18) & ~ndimage.binary_erosion(viz, structure=d18)
+            perto = _perto_de(viz, costela_mm, dy, dx) & ~_miolo_de(viz, costela_mm, dy, dx)
             nucleo = nucleo | ((hu[k] > hu_osso) & perto & corpo[k])
             if not nucleo.any():
                 nucleo = viz
         else:
-            nucleo = nucleo | ((hu[k] > hu_osso) & ndimage.binary_dilation(nucleo, structure=d18) & corpo[k])
+            nucleo = nucleo | ((hu[k] > hu_osso) & _perto_de(nucleo, costela_mm, dy, dx) & corpo[k])
         cx_[k] = _casco(nucleo)
 
     # o peitoral só existe da altura da maior área da mama para cima (com `peitoral_abaixo_mm` de folga); mais
@@ -418,7 +421,15 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
                 cone[np.sqrt((gy * dy) ** 2 + (gx * dx) ** 2) > 40.0] = -1e6
                 j0_, j1_ = max(0, int(pe[mus].min() // cx_k.shape[1]) - rr - 2), int(pe[mus].max() // cx_k.shape[1]) + rr + 3
                 alt = alt.reshape(cx_k.shape)
-                alt[j0_:j1_] = np.maximum(ndimage.grey_dilation(alt[j0_:j1_], structure=cone), 0.0)
+                # o mesmo que a dilatação em tons de cinza de `alt` pelo cone, feita só a partir dos pontos da
+                # parede que têm músculo (são poucos): cada um espalha a sua altura, caindo com a distância
+                esp = np.zeros_like(alt)
+                for js, is_ in zip(*np.nonzero(alt > 0)):
+                    a0, a1 = max(js - rr, 0), min(js + rr + 1, alt.shape[0])
+                    b0, b1 = max(is_ - rr, 0), min(is_ + rr + 1, alt.shape[1])
+                    jan = esp[a0:a1, b0:b1]
+                    np.maximum(jan, alt[js, is_] + cone[a0 - js + rr:a1 - js + rr, b0 - is_ + rr:b1 - is_ + rr], out=jan)
+                alt = esp
                 o &= ~(dcx <= alt[fj, fi])
         lab, n = ndimage.label(ndimage.binary_opening(o, structure=_disco(2.0, dy, dx)))
         if n > 1:                                          # a peça da mama: a que mais cobre a mama da rede
@@ -461,21 +472,63 @@ def mama_ate_parede(mama_ia: np.ndarray, corpo: np.ndarray, hu: np.ndarray, dent
 
 
 def _casco(m2: np.ndarray) -> np.ndarray:
-    """Casco convexo de uma máscara 2D (devolve a própria máscara quando não dá: poucos pontos, colineares)."""
+    """Casco convexo de uma máscara 2D (devolve a própria máscara quando não dá: poucos pontos, colineares).
+
+    O casco sai dos extremos de cada linha (o casco deles é o da máscara) e é preenchido linha a linha pelo
+    intervalo em que a reta da linha corta o polígono, bordas incluídas — o mesmo conjunto de pontos que a
+    triangulação de todos os pontos dava, em milésimos do tempo."""
     jj, ii = np.nonzero(m2)
     if len(jj) < 4:
         return m2
-    try:
-        from scipy.spatial import Delaunay
-        tri = Delaunay(np.column_stack([jj, ii]).astype(float))
-    except Exception:  # noqa: BLE001
+    linhas = np.unique(jj)
+    i_min = np.full(m2.shape[0], m2.shape[1], np.int64)
+    i_max = np.full(m2.shape[0], -1, np.int64)
+    np.minimum.at(i_min, jj, ii)
+    np.maximum.at(i_max, jj, ii)
+    pts = np.unique(np.concatenate([np.column_stack([linhas, i_min[linhas]]),
+                                    np.column_stack([linhas, i_max[linhas]])]), axis=0).astype(float)
+    if len(pts) < 3:
         return m2
-    j0, j1, i0, i1 = jj.min(), jj.max() + 1, ii.min(), ii.max() + 1
-    gj, gi = np.mgrid[j0:j1, i0:i1]
-    dentro = tri.find_simplex(np.column_stack([gj.ravel(), gi.ravel()]).astype(float)) >= 0
+    try:
+        from scipy.spatial import ConvexHull
+        v = pts[ConvexHull(pts).vertices]
+    except Exception:  # noqa: BLE001  (colineares)
+        return m2
+    j0, j1 = int(v[:, 0].min()), int(v[:, 0].max())
+    esq = np.full(j1 - j0 + 1, np.inf)
+    dire = np.full(j1 - j0 + 1, -np.inf)
+    for (ja, ia), (jb, ib) in zip(v, np.roll(v, -1, axis=0)):
+        if ja == jb:
+            n = int(ja) - j0
+            esq[n] = min(esq[n], ia, ib)
+            dire[n] = max(dire[n], ia, ib)
+            continue
+        ra, rb = (int(ja), int(jb)) if ja < jb else (int(jb), int(ja))
+        r = np.arange(ra, rb + 1)
+        xi = ia + (r - ja) / (jb - ja) * (ib - ia)
+        esq[r - j0] = np.minimum(esq[r - j0], xi)
+        dire[r - j0] = np.maximum(dire[r - j0], xi)
     out = m2.copy()
-    out[j0:j1, i0:i1] |= dentro.reshape(gj.shape)
+    col = np.arange(m2.shape[1])[None, :]
+    a = np.ceil(esq - 1e-7)[:, None]
+    b = np.floor(dire + 1e-7)[:, None]
+    out[j0:j1 + 1] |= (col >= a) & (col <= b)
     return out
+
+
+def _perto_de(m2: np.ndarray, r_mm: float, dy: float, dx: float) -> np.ndarray:
+    """Dilatação por um disco de raio r_mm, pela distância (igual à morfológica com `_disco`, bem mais rápida
+    com raios grandes)."""
+    if not m2.any():
+        return np.zeros_like(m2)
+    return ndimage.distance_transform_edt(~m2, sampling=(dy, dx)) <= r_mm + 1e-9
+
+
+def _miolo_de(m2: np.ndarray, r_mm: float, dy: float, dx: float) -> np.ndarray:
+    """Erosão por um disco de raio r_mm, pela distância (fora da imagem conta como fundo)."""
+    if not m2.any():
+        return np.zeros_like(m2)
+    return ndimage.distance_transform_edt(np.pad(m2, 1), sampling=(dy, dx))[1:-1, 1:-1] > r_mm + 1e-9
 
 
 def _disco(r_mm: float, dy: float, dx: float) -> np.ndarray:

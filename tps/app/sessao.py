@@ -1995,11 +1995,21 @@ class Sessao:
             from tps.planejamento import suavizacao as S
             dz = float(abs(cz[1] - cz[0])) if len(cz) > 1 else 3.0
             passo = (dz, float(abs(cy[1] - cy[0])), float(abs(cx[1] - cx[0])))
-            m = S.preencher(vol)
-            m = S.remover_ilhas(m, 0.3, passo[0] * passo[1] * passo[2] / 1000.0)
-            campo, nivel = S.campo_suave(m, passo, suavizar_mm)
-            for k, z in enumerate(cz):
-                polys += S.poligonos(campo[k], nivel, cx, cy, float(z))
+            # só na caixa da estrutura, com folga de 4 sigmas da gaussiana: mesmo resultado do volume inteiro
+            cxa = []
+            for eixo in range(3):
+                idx = np.nonzero(vol.any(axis=tuple(a for a in range(3) if a != eixo)))[0]
+                if not len(idx):
+                    break
+                f_ = int(np.ceil(4.0 * suavizar_mm / passo[eixo])) + 3
+                cxa.append(slice(max(int(idx[0]) - f_, 0), min(int(idx[-1]) + f_ + 1, vol.shape[eixo])))
+            if len(cxa) == 3:
+                sk, sj, si = cxa
+                m = S.preencher(vol[sk, sj, si])
+                m = S.remover_ilhas(m, 0.3, passo[0] * passo[1] * passo[2] / 1000.0)
+                campo, nivel = S.campo_suave(m, passo, suavizar_mm)
+                for q, z in enumerate(cz[sk]):
+                    polys += S.poligonos(campo[q], nivel, cx[si], cy[sj], float(z))
         else:
             for k, z in enumerate(cz):
                 if vol[k].any():
@@ -2164,7 +2174,8 @@ class Sessao:
                         xm = float(np.mean(cx[np.nonzero(med)[2]])) if med is not None and med.any() else None
                         sobe = bool(len(cz) < 2 or cz[1] > cz[0])
                         cache["mamas_ok"] = tuple(
-                            P.mama_ate_parede(cache["mamas"][i], corpo, self.ct.hu, dentro_, cx, cy, passo, l_, sobe, xm)
+                            P.mama_ate_parede(cache["mamas"][i], corpo, self.ct.hu, dentro_, cx, cy, passo, l_, sobe, xm,
+                                              memoria=cache.setdefault("caixa_toracica", {}))
                             for i, l_ in ((0, "e"), (1, "d")))
                     else:                                          # sem os órgãos de apoio: só o acabamento simples
                         cache["mamas_ok"] = P.mamas(v, corpo, cx, passo, hu=self.ct.hu)
