@@ -167,13 +167,17 @@ def test_relatorios_com_dois_alvos(cli):
     fis = relatorio_pdf(s, {"nome": "Físico Teste"})
     med = relatorio_medico_pdf(s, {"nome": "Físico Teste"})
     assert fis[:4] == b"%PDF" and med[:4] == b"%PDF"
-    from pypdf import PdfReader
+    import re
+    assert len(re.findall(rb"/Type\s*/Page(?![a-zA-Z])", med)) == 1      # o do médico cabe em uma página
+    try:                                                    # a ordem das seções, quando há leitor de PDF
+        from pypdf import PdfReader
+    except ImportError:
+        return
     import io
-    assert len(PdfReader(io.BytesIO(med)).pages) == 1      # o do médico cabe em uma página
+    assert len(PdfReader(io.BytesIO(med)).pages) == 1
     txt = "".join(p.extract_text() for p in PdfReader(io.BytesIO(fis)).pages)
     assert "NÃO APROVADO" in txt.upper() and "Cobertura dos alvos" in txt
     assert txt.index("Conferência independente") > txt.index("Cobertura dos alvos")
-
 
 def _nifti_de_rotulos(arq, vol_zyx, x, y, z, nomes):
     """Volume de rótulos como o TotalSegmentator grava: uint8, RAS, tabela de nomes em XML na extensão."""
