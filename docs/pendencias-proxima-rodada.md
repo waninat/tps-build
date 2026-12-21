@@ -22,6 +22,9 @@ Itens pedidos para implementar juntos, quando a lista fechar. Não implementar a
    TC), para aparecerem na árvore do Workflow debaixo do estudo delas, ligadas à TC com que foram fundidas.
 5. **Fusão automática das imagens com OARs em comum** (21/12/2026) — ao abrir o paciente, as imagens dele que têm
    órgãos de risco em comum (mesma região anatômica) já ficam fundidas, sem o usuário pedir, e aparecem ligadas
-   na árvore. *A confirmar ao implementar:* como decidir que há OARs em comum (estruturas de mesmo nome nos dois
-   conjuntos? órgãos achados pelo contorno automático nas duas imagens?) e qual registro fazer sozinho (rígido
-   ou também o deformável, que demora).
+   na árvore.
+   - **Critério (definido em 21/12):** duas imagens são fundidas quando os conjuntos de estruturas delas têm
+     alguma estrutura com o mesmo primeiro nome (a primeira palavra do nome, sem diferenciar maiúsculas), sem
+     contar o BODY/externo, as estruturas de mesa e as que começam com "_".
+   - *A confirmar ao implementar:* onde o primeiro nome termina (espaço, "_", "-"? ex.: `Reto_IA` e `Reto` contam
+     como iguais?) e qual registro fazer sozinho (rígido ou também o deformável, que demora).
