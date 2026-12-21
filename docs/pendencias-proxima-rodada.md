@@ -28,3 +28,8 @@ Itens pedidos para implementar juntos, quando a lista fechar. Não implementar a
      contar o BODY/externo, as estruturas de mesa e as que começam com "_".
    - O primeiro nome termina no espaço, no "_" ou no "-" (`Reto_IA` e `Reto` contam como iguais).
    - O registro automático é só o rígido; o deformável continua a pedido.
+6. **Trocar o nome do TPS para PlanCare** (21/12/2026) — na próxima versão o programa passa a se chamar PlanCare:
+   título da janela e da tela, instalador e atalhos, relatórios e check film, nome gravado nos DICOM exportados
+   (fabricante/software), documentação. *A ver ao implementar:* o que fazer com o que já existe com o nome
+   antigo — pasta de dados (`C:\ProgramData\TPS`), AE do receptor DICOM (`TPS`, já configurado no tomógrafo) e a
+   atualização por cima da instalação atual.
