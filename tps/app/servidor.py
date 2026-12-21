@@ -857,6 +857,13 @@ def imrt_objetivos(sid: str, refazer: bool = False, sitio: str = "", u: dict = D
         return _s(sid).objetivos_imrt_sugeridos(refazer, sitio or None)
 
 
+@app.get("/api/{sid}/workflow")
+def workflow_arvore(sid: str, u: dict = Depends(usuario)):
+    """Árvore do paciente aberto: estudos, imagens, conjunto de estruturas, planos e imagens fundidas."""
+    from tps.app import workflow as WF
+    return WF.arvore(_s(sid), banco().planos())
+
+
 @app.get("/api/{sid}/fusao")
 def fusao_estado(sid: str, u: dict = Depends(usuario)):
     from tps.app import fusao as FU
@@ -874,7 +881,13 @@ def fusao_acao(sid: str, acao: str, d: dict = Body(default={}), u: dict = Depend
     with TRAVA(sid):
         try:
             if acao == "carregar":
-                return FU.carregar(s, str(d.get("pasta", "")))
+                r = FU.carregar(s, str(d.get("pasta", "")))
+                try:
+                    from tps.app import workflow as WF
+                    WF.lembrar_fusao(s.pasta_ct, str(d.get("pasta", "")))
+                except Exception:  # noqa: BLE001  (a ligação na árvore é conveniência; a fusão já está carregada)
+                    pass
+                return r
             if acao == "registrar":
                 try:
                     r = FU.registrar(s, d.get("modo", "deformavel"), bool(d.get("rigido_inicial", True)),

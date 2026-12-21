@@ -273,3 +273,54 @@ def test_segmentador_nao_envia_estatisticas(tmp_path, monkeypatch):
     assert IA.desligar_estatisticas()
     cfg = json.loads((tmp_path / "ts" / "config.json").read_text())
     assert cfg == {"totalseg_id": "totalseg_ABC", "send_usage_stats": False, "prediction_counter": 7, "license_number": "x"}
+
+
+def test_workflow_em_arvore_com_fusao(cli, tmp_path):
+    """Estudo › imagem › estruturas › planos; a imagem fundida fica ligada e a ligação é lembrada no caso."""
+    import shutil
+
+    import pydicom
+    from pydicom.uid import generate_uid
+    c, caso, home = cli
+    a, b = tmp_path / "plan", tmp_path / "diag"
+    shutil.copytree(caso, a)
+    b.mkdir()
+    st, se = generate_uid(), generate_uid()
+    for f in a.iterdir():
+        ds = pydicom.dcmread(str(f), force=True)
+        if getattr(ds, "Modality", "") != "CT":
+            continue
+        ds.StudyInstanceUID, ds.SeriesInstanceUID, ds.StudyID = st, se, "777"
+        ds.StudyDate = ds.SeriesDate = "20250102"
+        ds.SeriesDescription = "TC diagnostica"
+        ds.SOPInstanceUID = generate_uid()
+        ds.file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID
+        ds.save_as(str(b / f.name))
+    _ok(c.post("/api/caso/ct", json={"pasta": str(b), "registrar": True, "confirmado": True, "voxel_mm": 5}))
+    s = _ok(c.post("/api/caso/ct", json={"pasta": str(a), "registrar": True, "confirmado": True, "voxel_mm": 5}))
+    sid = s["id"]
+    _ok(c.post(f"/api/{sid}/maquina", json={"id": "radioserra_precise"}))
+    _ok(c.post(f"/api/{sid}/plano", json={"rotulo": "P1", "dose_total": 50, "fracoes": 25, "alvo": "PTV_fantoma"}))
+    _ok(c.post(f"/api/{sid}/campo", json={"gantry": 0, "alvo": "PTV_fantoma", "margem": 8}))
+    _ok(c.post(f"/api/{sid}/salvar"))
+    _ok(c.post(f"/api/{sid}/plano/copiar", json={"rotulo": "P2", "salvar": True}))
+    arv = _ok(c.get(f"/api/{sid}/workflow"))
+    assert len(arv["estudos"]) == 2 and arv["fusoes"] == []
+    diag, plan = arv["estudos"]                              # em ordem de data
+    assert diag["id"] == "777" and [n["serie"] for n in diag["imagens"]] == ["TC diagnostica"]
+    assert diag["imagens"][0]["planos"] == [] and not diag["imagens"][0]["aberta"]
+    n = plan["imagens"][0]
+    assert n["aberta"] and n["modalidade"] == "TC" and n["estruturas"]["n"] >= 2
+    assert [(x["rotulo"], x["origem"], x.get("atual")) for x in n["planos"]] == [("P1", "sessao", False), ("P2", "sessao", True)]
+    # fusão: liga as duas imagens e a ligação fica no caso
+    _ok(c.post(f"/api/{sid}/fusao/carregar", json={"pasta": diag["imagens"][0]["pasta"]}))
+    arv = _ok(c.get(f"/api/{sid}/workflow"))
+    assert arv["fusoes"] == [{"a": n["chave"], "b": diag["imagens"][0]["chave"]}] or \
+        arv["fusoes"] == [{"a": diag["imagens"][0]["chave"], "b": n["chave"]}]
+    _ok(c.post(f"/api/{sid}/fusao/remover"))
+    assert len(_ok(c.get(f"/api/{sid}/workflow"))["fusoes"]) == 1          # lembrada no caso
+    # reabrindo só a imagem: os planos salvos aparecem debaixo dela, como salvos
+    s2 = _ok(c.post(f"/api/casos/{n['caso']}/abrir", json={"voxel_mm": 5}))
+    arv = _ok(c.get(f"/api/{s2['id']}/workflow"))
+    pl = [x for e in arv["estudos"] for im in e["imagens"] for x in im["planos"]]
+    assert sorted((x["rotulo"], x["origem"]) for x in pl) == [("P1", "salvo"), ("P2", "salvo")] and all(x["chave"] for x in pl)

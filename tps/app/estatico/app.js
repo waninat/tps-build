@@ -1884,40 +1884,74 @@ async function doseCruz() {
 async function listarPlanos() { return desenharWorkflow(); }
 
 async function desenharWorkflow() {
-  // Aba Workflow: as imagens e os planos do paciente que está aberto (não a lista de planos de todo mundo).
+  // Aba Workflow: a árvore do paciente aberto, como no Monaco — estudo › imagem › conjunto de estruturas › planos.
+  // As imagens fundidas ficam ligadas por um conector à direita.
   const el = $("#wf"); if (!el) return;
   const r = E.resumo, pac = r && r.paciente;
   if (!E.sid || !pac || (!pac.id && !pac.nome)) { el.innerHTML = `<p class="pequeno-txt">Abra um paciente para ver as imagens e os planos dele.</p>`; return; }
-  let todos = [], salvos = [];
-  try { [todos, salvos] = await Promise.all([api("GET", "/api/pacientes"), api("GET", "/api/planos")]); } catch (e) { return; }
-  const p = todos.find(x => (pac.id && x.id === pac.id) || (!pac.id && x.nome === pac.nome)) || { tcs: [], planos_salvos: [] };
-  const dtc = (d) => /^\d{8}$/.test(d || "") ? d.slice(6) + "/" + d.slice(4, 6) + "/" + d.slice(0, 4) : (d || "data desconhecida");
+  let A; try { A = await api("GET", `/api/${E.sid}/workflow`); } catch (e) { return; }
+  const dtc = (d) => /^\d{8}$/.test(d || "") ? d.slice(6) + "/" + d.slice(4, 6) + "/" + d.slice(0, 4) : (d || "");
   const data = (t) => esc(String(t || "").replace("T", " ").slice(0, 16));
-  const chave = (arq) => (salvos.find(x => x.arquivo === arq) || {}).chave;
-  const rotAtual = r.plano && r.plano.rotulo, daSessao = (r.planos_sessao || []);
-  const imgs = p.tcs.map(t => `<div class="wf-item"><span class="wf-mod">TC</span><button class="pequeno" data-wf-caso="${esc(t.caso)}" title="abre a imagem com as estruturas mais recentes, sem plano">${esc(dtc(t.data_tc))}</button>
-      <span class="pequeno-txt">${t.cortes ? t.cortes + " cortes · " : ""}${esc(t.estado || "")}${t.estruturas_aprovadas ? " · estruturas aprovadas" : ""}</span></div>`).join("")
-    + (r.secundaria ? `<div class="wf-item"><span class="wf-mod">${esc(r.secundaria.modalidade || "2ª")}</span><span>imagem secundária (fusão) carregada</span></div>` : "");
-  const sess = daSessao.map(x => `<div class="wf-item${x.rotulo === rotAtual ? " atual" : ""}" data-pl-origem="sessao" data-pl-rot="${esc(x.rotulo)}" data-pl-estado="${esc(x.estado || "")}"><span class="wf-mod">plano</span>
-      <button class="pequeno" data-wf-trocar="${esc(x.rotulo)}" ${x.rotulo === rotAtual ? "disabled" : ""}>${esc(x.rotulo)}</button>
-      <span class="pequeno-txt">${x.campos != null ? x.campos + " campo(s) · " : ""}${esc((x.estado || "").toLowerCase())}${x.dose ? "" : " · sem dose"}${x.rotulo === rotAtual ? " · aberto" : " · nesta sessão"}</span></div>`).join("");
-  const nomesSess = new Set(daSessao.map(x => x.rotulo));
-  const autos = p.tcs.flatMap(t => t.planos.filter(x => !nomesSess.has(x.rotulo)).map(x => `<div class="wf-item" data-pl-origem="auto" data-pl-rot="${esc(x.rotulo)}" data-pl-caso="${esc(t.caso)}" data-pl-estado="${esc(x.estado || "")}"><span class="wf-mod">plano</span>
-      <button class="pequeno" data-wf-auto="${esc(t.caso)}" data-plano="${esc(x.rotulo)}" ${x.arquivo ? "" : "disabled"}>${esc(x.rotulo)}</button>
-      <span class="pequeno-txt">automático · ${esc(x.tecnica || "")} · ${esc(x.estado || "")} · TC de ${esc(dtc(t.data_tc))}</span></div>`)).join("");
-  const guard = p.planos_salvos.filter(x => !nomesSess.has(x.rotulo)).map(x => `<div class="wf-item" data-pl-origem="salvo" data-pl-rot="${esc(x.rotulo)}" data-pl-arq="${esc(x.arquivo)}" data-pl-chave="${esc(chave(x.arquivo) || "")}" data-pl-estado="${esc(x.estado || "")}"><span class="wf-mod">plano</span>
-      <button class="pequeno" data-wf-salvo="${esc(x.arquivo)}">${esc(x.rotulo)}</button>
-      <span class="pequeno-txt">${esc(x.estado || "")} · salvo em ${data(x.atualizado)}</span>
-      ${chave(x.arquivo) ? `<button class="pequeno perigo" data-wf-apagar="${esc(chave(x.arquivo))}" data-rot="${esc(x.rotulo)}" title="apaga este plano salvo (vai para a lixeira; pede a senha)">🗑</button>` : ""}</div>`).join("");
+  const fechados = new Set(lerGuardado("tps_wf_fechados") || []);
+  const fundidas = new Set(A.fusoes.flatMap(f => [f.a, f.b]));
+  const plano = (x, n) => {
+    const aprov = x.estado && x.estado !== "RASCUNHO";
+    const ds = x.origem === "sessao" ? `data-pl-origem="sessao"` : x.origem === "salvo" ? `data-pl-origem="salvo" data-pl-arq="${esc(x.arquivo)}" data-pl-chave="${esc(x.chave || "")}"`
+      : `data-pl-origem="auto" data-pl-caso="${esc(x.caso)}"`;
+    const bt = x.origem === "sessao" ? `data-wf-trocar="${esc(x.rotulo)}" ${x.atual ? "disabled" : ""}` : x.origem === "salvo" ? `data-wf-salvo="${esc(x.arquivo)}"`
+      : `data-wf-auto="${esc(x.caso)}" data-plano="${esc(x.rotulo)}" ${x.arquivo ? "" : "disabled"}`;
+    const info = x.origem === "sessao" ? `${x.campos != null ? x.campos + " campo(s)" : ""}${x.dose ? "" : " · sem dose"}${x.atual ? " · aberto" : " · nesta sessão"}`
+      : x.origem === "salvo" ? `salvo em ${data(x.atualizado)}` : `automático${x.tecnica ? " · " + esc(x.tecnica) : ""}`;
+    return `<li class="wf-no wf-pl${x.atual ? " atual" : ""}" ${ds} data-pl-rot="${esc(x.rotulo)}" data-pl-estado="${esc(x.estado || "")}">
+      <div class="wf-linha"><span class="wf-ic pl" title="plano">P</span><button class="wf-nome" ${bt}>${esc(x.rotulo)}</button>
+      ${aprov ? `<span class="wf-ok" title="${esc(x.estado.toLowerCase())}">✓</span>` : ""}<span class="pequeno-txt">${info}</span>
+      ${x.origem === "salvo" && x.chave && !aprov ? `<button class="pequeno perigo wf-lixo" data-wf-apagar="${esc(x.chave)}" data-rot="${esc(x.rotulo)}" title="apaga este plano salvo (vai para a lixeira; pede a senha)">🗑</button>` : ""}</div></li>`;
+  };
+  const imagem = (n) => {
+    const abrir = n.caso ? `data-wf-caso="${esc(n.caso)}"` : n.pasta ? `data-wf-pasta="${esc(n.pasta)}"` : "disabled";
+    const nome = [n.serie || (n.modalidade + (n.data ? " de " + dtc(n.data) : "")), n.serie && n.data ? dtc(n.data) : ""].filter(Boolean).join(" · ");
+    const pls = n.planos.map(x => plano(x, n)).join("");
+    const ss = n.estruturas ? `<li class="wf-no wf-ss"><div class="wf-linha"><span class="wf-ic ss" title="conjunto de estruturas">S</span>
+        <span class="wf-nome">${esc(n.estruturas.nome)}</span>${n.estruturas.aprovadas ? `<span class="wf-ok" title="estruturas aprovadas">✓</span>` : ""}
+        <span class="pequeno-txt">${n.estruturas.n != null ? n.estruturas.n + " estrutura(s)" : ""}</span></div>${pls ? `<ul>${pls}</ul>` : ""}</li>` : pls;
+    return `<li class="wf-no wf-img${n.aberta ? " atual" : ""}"><div class="wf-linha" data-wf-no="${esc(n.chave)}">
+      <span class="wf-ic img m-${esc(n.modalidade.toLowerCase())}" title="imagem (${esc(n.modalidade)})">${esc(n.modalidade)}</span>
+      <button class="wf-nome" ${abrir} ${n.aberta ? "disabled" : ""} title="${n.aberta ? "imagem aberta" : "abre a imagem com as estruturas mais recentes, sem plano"}">${esc(nome)}</button>
+      <span class="pequeno-txt">${n.cortes ? n.cortes + " cortes" : ""}${n.aberta ? " · aberta" : ""}</span>
+      ${fundidas.has(n.chave) ? `<span class="wf-fus" title="imagem fundida (ligada pelo conector à direita)">⇄</span>` : ""}</div>
+      ${ss ? `<ul>${ss}</ul>` : ""}</li>`;
+  };
+  const estudos = A.estudos.map(e => {
+    const tit = e.uid === "?" ? "Planos sem imagem" : `Estudo ${esc(e.id || dtc(e.data) || "")}`;
+    return `<details class="wf-est" data-wf-est="${esc(e.uid)}" ${fechados.has(e.uid) ? "" : "open"}><summary><span class="wf-pasta">▸</span><b>${tit}</b>
+      <span class="pequeno-txt">${esc(e.descricao || "")}${e.id && e.data ? " · " + dtc(e.data) : ""}</span></summary>
+      <ul class="wf-arv">${e.imagens.map(imagem).join("")}</ul></details>`;
+  }).join("");
   el.innerHTML = `<div class="wf-pac"><b>${esc(pac.nome || "(sem nome)")}</b> <span class="pequeno-txt">ID ${esc(pac.id || "—")}</span></div>
-    <h4>Imagens</h4>${imgs || '<p class="pequeno-txt">esta imagem não está na lista de casos (aberta direto da pasta)</p>'}
-    <p class="pequeno-txt">RM e PET aparecem aqui quando carregadas como imagem secundária (fusão).</p>
-    <h4>Planos</h4>${(sess + autos + guard) || '<p class="pequeno-txt">nenhum plano ainda</p>'}`;
+    ${estudos || '<p class="pequeno-txt">nenhuma imagem deste paciente na lista de casos</p>'}
+    ${A.fusoes.length ? '<p class="pequeno-txt wf-leg"><span class="wf-fus">⇄</span> imagens fundidas, ligadas pelo conector à direita</p>' : ""}
+    <svg class="wf-ligas" aria-hidden="true"></svg>`;
+  const ligar = () => {
+    // conector entre as imagens fundidas: um colchete à direita, de uma linha à outra
+    const svg = el.querySelector(".wf-ligas"); if (!svg) return;
+    const base = el.getBoundingClientRect(), W = el.clientWidth;
+    svg.setAttribute("width", W); svg.setAttribute("height", el.scrollHeight); svg.setAttribute("viewBox", `0 0 ${W} ${el.scrollHeight}`);
+    const y = (ch) => { const d = Array.from(el.querySelectorAll("[data-wf-no]")).find(x => x.dataset.wfNo === ch);
+      if (!d || !d.offsetParent) return null; const q = d.getBoundingClientRect(); return q.top - base.top + el.scrollTop + q.height / 2; };
+    svg.innerHTML = A.fusoes.map((f, i) => { const ya = y(f.a), yb = y(f.b); if (ya == null || yb == null) return "";
+      const x = W - 5 - 7 * i, x0 = x - 9;
+      return `<path d="M${x0},${ya} H${x - 3} Q${x},${ya} ${x},${ya + Math.sign(yb - ya) * 3} V${yb - Math.sign(yb - ya) * 3} Q${x},${yb} ${x - 3},${yb} H${x0}" />
+        <path class="seta" d="M${x0 + 4},${ya - 3} L${x0},${ya} L${x0 + 4},${ya + 3}" /><path class="seta" d="M${x0 + 4},${yb - 3} L${x0},${yb} L${x0 + 4},${yb + 3}" />`; }).join("");
+  };
+  ligar();
+  $$("#wf details.wf-est").forEach(d => d.addEventListener("toggle", () => {
+    guardar("tps_wf_fechados", $$("#wf details.wf-est").filter(x => !x.open).map(x => x.dataset.wfEst)); ligar(); }));
   $$("#wf [data-wf-caso]").forEach(b => b.onclick = () => tentar(async () => abrirCaso(await api("POST", `/api/casos/${encodeURIComponent(b.dataset.wfCaso)}/abrir`, { voxel_mm: voxelPadrao() }, "Abrindo a TC…"))));
+  $$("#wf [data-wf-pasta]").forEach(b => b.onclick = () => tentar(async () => abrirCaso(await api("POST", "/api/caso/ct", { pasta: b.dataset.wfPasta, voxel_mm: voxelPadrao() }, "Abrindo a TC…"))));
   $$("#wf [data-wf-auto]").forEach(b => b.onclick = () => tentar(async () => abrirCaso(await api("POST", `/api/casos/${encodeURIComponent(b.dataset.wfAuto)}/abrir`, { plano: b.dataset.plano }, "Abrindo o plano…"))));
   $$("#wf [data-wf-salvo]").forEach(b => b.onclick = () => tentar(async () => abrirCaso(await api("POST", "/api/caso/abrir", { arquivo: b.dataset.wfSalvo }, "Abrindo o plano…"))));
   $$("#wf [data-wf-trocar]").forEach(b => b.onclick = () => { $("#plano-sel").value = b.dataset.wfTrocar; $("#plano-sel").onchange(); });
-  $$("#wf [data-pl-origem]").forEach(d => d.addEventListener("contextmenu", (ev) => { ev.preventDefault(); menuPlano(ev, d.dataset); }));
+  $$("#wf [data-pl-origem]").forEach(d => d.addEventListener("contextmenu", (ev) => { ev.preventDefault(); ev.stopPropagation(); menuPlano(ev, d.dataset); }));
   $$("#wf [data-wf-apagar]").forEach(b => b.onclick = () => tentar(async () => {
     const v = await modal("Apagar plano salvo", `<p>${esc(b.dataset.rot)}</p><p class="pequeno-txt">O arquivo vai para a lixeira da pasta de dados (recuperável) e sai da lista. Planos aprovados não são apagados.</p>
       <label>Senha<input name="senha" type="password"></label>`, { ok: "Apagar" });

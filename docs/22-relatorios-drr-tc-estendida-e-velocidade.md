@@ -124,3 +124,22 @@ comissionamento e ficaram fora desta rodada.
 Lista de estruturas sem os campos de densidade em cada linha (botão ρ abre os da estrutura; fica aceso quando há
 densidade atribuída), nomes inteiros, "todas as estruturas" alinhada, abas da direita numa linha só, DVH na
 largura do painel.
+
+## Workflow em árvore (21/12)
+
+A aba Workflow passou de duas listas (imagens, planos) para a árvore do paciente, como no Monaco:
+estudo › imagem › conjunto de estruturas › planos (`tps/app/workflow.py`, `GET /api/{sid}/workflow`).
+
+- **Estudo**: o `StudyInstanceUID` do cabeçalho; mostra o StudyID (ou a data) e a descrição. Abre e fecha, e o
+  estado fica guardado no computador.
+- **Imagem**: cada TC do paciente (caso), com a descrição da série, a data e o número de cortes. A que está
+  aberta fica em azul itálico. Clicar abre a imagem sem plano.
+- **Conjunto de estruturas**: o RTSTRUCT da pasta (ou "Estruturas do TPS"), com ✓ quando aprovado.
+- **Planos**, debaixo da imagem em que foram feitos: os da sessão, os salvos (pela pasta da TC gravada no plano) e
+  os automáticos. ✓ verde no aprovado; o aberto em azul itálico. Botão direito: abrir, renomear, copiar, excluir.
+- **Fusão**: as duas imagens ficam ligadas por um conector à direita e ganham o sinal ⇄. A ligação é gravada no
+  caso da TC principal quando a secundária é carregada (`fusoes` no caso.yaml), então continua aparecendo depois;
+  o registro em si (rígido/deformável) ainda vive só na sessão.
+
+Limites: a fusão do TPS só carrega TC como secundária, então RM e PET ainda não aparecem na árvore; plano salvo
+cuja TC não existe mais vai para "Planos sem imagem".
