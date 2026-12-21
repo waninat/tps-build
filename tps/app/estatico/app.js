@@ -1924,7 +1924,7 @@ async function desenharWorkflow() {
   const estudos = A.estudos.map(e => {
     const tit = e.uid === "?" ? "Planos sem imagem" : `Estudo ${esc(e.id || dtc(e.data) || "")}`;
     return `<details class="wf-est" data-wf-est="${esc(e.uid)}" ${fechados.has(e.uid) ? "" : "open"}><summary><span class="wf-pasta">▸</span><b>${tit}</b>
-      <span class="pequeno-txt">${esc(e.descricao || "")}${e.id && e.data ? " · " + dtc(e.data) : ""}</span></summary>
+      <span class="pequeno-txt">${[esc(e.descricao || ""), e.id && e.data ? dtc(e.data) : ""].filter(Boolean).join(" · ")}</span></summary>
       <ul class="wf-arv">${e.imagens.map(imagem).join("")}</ul></details>`;
   }).join("");
   el.innerHTML = `<div class="wf-pac"><b>${esc(pac.nome || "(sem nome)")}</b> <span class="pequeno-txt">ID ${esc(pac.id || "—")}</span></div>
