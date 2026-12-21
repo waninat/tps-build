@@ -309,11 +309,15 @@ def test_workflow_em_arvore_com_fusao(cli, tmp_path):
     _ok(c.post(f"/api/{sid}/salvar"))
     _ok(c.post(f"/api/{sid}/plano/copiar", json={"rotulo": "P2", "salvar": True}))
     arv = _ok(c.get(f"/api/{sid}/workflow"))
-    assert len(arv["estudos"]) == 2 and arv["fusoes"] == []
-    diag, plan = arv["estudos"]                              # em ordem de data
+    # (o banco de planos é o mesmo da bateria inteira: outros testes deixam planos do fantoma em outras pastas,
+    # que aparecem como outras imagens; aqui interessam as duas deste teste)
+    assert arv["fusoes"] == []
+    diag = next(e for e in arv["estudos"] if e["id"] == "777")
+    plan = next(e for e in arv["estudos"] if any(im["aberta"] for im in e["imagens"]))
+    assert arv["estudos"].index(diag) < arv["estudos"].index(plan)          # em ordem de data
     assert diag["id"] == "777" and [n["serie"] for n in diag["imagens"]] == ["TC diagnostica"]
     assert diag["imagens"][0]["planos"] == [] and not diag["imagens"][0]["aberta"]
-    n = plan["imagens"][0]
+    n = next(im for im in plan["imagens"] if im["aberta"])
     assert n["aberta"] and n["modalidade"] == "TC" and n["estruturas"]["n"] >= 2
     assert [(x["rotulo"], x["origem"], x.get("atual")) for x in n["planos"]] == [("P1", "sessao", False), ("P2", "sessao", True)]
     # fusão: liga as duas imagens e a ligação fica no caso
