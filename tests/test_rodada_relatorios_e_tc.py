@@ -322,5 +322,5 @@ def test_workflow_em_arvore_com_fusao(cli, tmp_path):
     # reabrindo só a imagem: os planos salvos aparecem debaixo dela, como salvos
     s2 = _ok(c.post(f"/api/casos/{n['caso']}/abrir", json={"voxel_mm": 5}))
     arv = _ok(c.get(f"/api/{s2['id']}/workflow"))
-    pl = [x for e in arv["estudos"] for im in e["imagens"] for x in im["planos"]]
+    pl = [x for e in arv["estudos"] for im in e["imagens"] if im["caso"] == n["caso"] for x in im["planos"]]
     assert sorted((x["rotulo"], x["origem"]) for x in pl) == [("P1", "salvo"), ("P2", "salvo")] and all(x["chave"] for x in pl)
