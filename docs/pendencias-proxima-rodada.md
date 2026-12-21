@@ -18,3 +18,10 @@ Itens pedidos para implementar juntos, quando a lista fechar. Não implementar a
    - a janela Automação mostrar o estado do receptor (ouvindo/parado, porta, AE) e a pasta de destino;
    - responder ao teste de conexão do tomógrafo (C-ECHO);
    - o instalador criar a regra de entrada no firewall para a porta do receptor.
+4. **RM e PET na fusão e na árvore do Workflow** (21/12/2026) — o TPS ler RM e PET como imagem secundária (hoje só
+   TC), para aparecerem na árvore do Workflow debaixo do estudo delas, ligadas à TC com que foram fundidas.
+5. **Fusão automática das imagens com OARs em comum** (21/12/2026) — ao abrir o paciente, as imagens dele que têm
+   órgãos de risco em comum (mesma região anatômica) já ficam fundidas, sem o usuário pedir, e aparecem ligadas
+   na árvore. *A confirmar ao implementar:* como decidir que há OARs em comum (estruturas de mesmo nome nos dois
+   conjuntos? órgãos achados pelo contorno automático nas duas imagens?) e qual registro fazer sozinho (rígido
+   ou também o deformável, que demora).
