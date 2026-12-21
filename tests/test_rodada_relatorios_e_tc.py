@@ -50,7 +50,7 @@ def test_varredura_igual_ao_teste_ponto_a_ponto():
         ref = Path(c).contains_points(pts).reshape(X.shape)
         m = np.zeros(X.shape, bool)
         R.xor_poligono(m, c, x, y)
-        assert (m != ref).sum() <= 2                      # só empates exatos na borda poderiam diferir
+        assert (m != ref).sum() == 0
 
 
 def test_drr_enxerga_osso_e_ignora_o_que_esta_fora_do_corpo():
