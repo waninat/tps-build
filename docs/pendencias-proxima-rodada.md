@@ -26,5 +26,5 @@ Itens pedidos para implementar juntos, quando a lista fechar. Não implementar a
    - **Critério (definido em 21/12):** duas imagens são fundidas quando os conjuntos de estruturas delas têm
      alguma estrutura com o mesmo primeiro nome (a primeira palavra do nome, sem diferenciar maiúsculas), sem
      contar o BODY/externo, as estruturas de mesa e as que começam com "_".
-   - *A confirmar ao implementar:* onde o primeiro nome termina (espaço, "_", "-"? ex.: `Reto_IA` e `Reto` contam
-     como iguais?) e qual registro fazer sozinho (rígido ou também o deformável, que demora).
+   - O primeiro nome termina no espaço, no "_" ou no "-" (`Reto_IA` e `Reto` contam como iguais).
+   - O registro automático é só o rígido; o deformável continua a pedido.
