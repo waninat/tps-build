@@ -2672,20 +2672,32 @@ async function reduzirArtefato() {
     const r = await api("POST", `/api/${E.sid}/ct/mar`, { desfazer: true }, "Voltando à TC original…");
     E.imgs = {}; atualizar(r); carregarCortes(); aviso("TC original de volta", true); return;
   }
-  const texto = (m) => m.cortes ? `<b>${m.cortes} corte(s)</b> com metal (z de ${m.z_min.toFixed(0)} a ${m.z_max.toFixed(0)} mm, ${m.volume_cc} cm³).`
-    : `Nenhum metal acima deste limiar (o máximo da TC é ${m.hu_max.toFixed(0)} HU).`;
-  const pr = modal("Reduzir artefato de metal na TC", `<p class="pequeno-txt">Tira as rajadas claras e escuras que saem do metal (prótese, obturação, clipe), corte a corte,
-      só nos cortes que têm metal. O metal em si fica como está: atribua a densidade dele pela estrutura. A imagem corrigida é uma
-      <b>aproximação</b> (não há os dados brutos do tomógrafo): confira os cortes depois. A TC original (DICOM) não é alterada e dá para desfazer.</p>
-    <div class="linha2"><label title="o que estiver acima deste valor é tratado como metal. TC comum satura em 3071 HU; com escala estendida o metal passa disso">Metal a partir de (HU)<input name="limiar" id="mar-lim" type="number" min="500" max="30000" step="100" value="${lim}"></label>
-      <div class="pequeno-txt" id="mar-info" style="align-self:end">${texto(M)}</div></div>
+  // regiões com metal ao longo de z: o usuário escolhe quais corrigir (a que está na tela já vem marcada)
+  const aqui = E.idx.axial;
+  const lista = (m) => !m.grupos.length ? `<p class="avisotxt">Nenhum metal acima deste limiar (o máximo da TC é ${m.hu_max.toFixed(0)} HU).</p>`
+    : m.grupos.map((g, i) => { const tem = aqui >= g.de && aqui <= g.ate;
+      return `<label class="rc-item"><input type="checkbox" data-mar-g="${i}" ${tem ? "checked" : ""}>
+        <span><b>cortes ${g.de + 1} a ${g.ate + 1}</b> <span class="pequeno-txt">(z de ${g.z_min.toFixed(0)} a ${g.z_max.toFixed(0)} mm · ${g.cortes} corte(s) com metal · ${g.volume_cc} cm³)</span>
+        ${tem ? ' <span class="rc-selo ok">corte na tela</span>' : ""} <button type="button" class="pequeno" data-mar-ver="${Math.round((g.de + g.ate) / 2)}">ver</button></span></label>`; }).join("");
+  const pr = modal("Reduzir artefato de metal na TC", `<p class="pequeno-txt">Tira as rajadas claras e escuras que saem do metal (prótese, porta de expansor, clipe), corte a corte.
+      O metal em si fica como está: atribua a densidade dele pela estrutura. A imagem corrigida é uma <b>aproximação</b> (não há os dados brutos do tomógrafo):
+      confira os cortes depois. A TC original (DICOM) não é alterada e dá para desfazer.</p>
+    <label title="o que estiver acima deste valor é tratado como metal. TC comum satura em 3071 HU; com escala estendida o metal passa disso" style="max-width:220px">Metal a partir de (HU)<input name="limiar" id="mar-lim" type="number" min="500" max="30000" step="100" value="${lim}"></label>
+    <p class="pequeno-txt" style="margin-bottom:4px"><b>Onde corrigir</b> — marque só onde há rajada. <b>Dentes</b> (esmalte, coroas, obturações) passam do limiar como metal,
+      e corrigir a arcada costuma <b>piorar</b> a imagem: deixe desmarcado, a não ser que o artefato ali atrapalhe.</p>
+    <div class="rc-lista" id="mar-grupos" style="max-height:34vh">${lista(M)}</div>
     <p class="pequeno-txt">Use antes de criar o plano. Leva de 1 a 3 segundos por corte.</p>`, { ok: "Reduzir" });
-  $("#mar-lim").onchange = () => tentar(async () => { M = await api("GET", `/api/${E.sid}/ct/metal?limiar=${+$("#mar-lim").value || 2500}`); $("#mar-info").innerHTML = texto(M); });
+  const ligar = () => $$("#mar-grupos [data-mar-ver]").forEach(b => b.onclick = (ev) => { ev.preventDefault(); E.idx.axial = +b.dataset.marVer; carregarCorte("axial"); });
+  ligar();
+  $("#mar-lim").onchange = () => tentar(async () => { M = await api("GET", `/api/${E.sid}/ct/metal?limiar=${+$("#mar-lim").value || 2500}`); $("#mar-grupos").innerHTML = lista(M); ligar(); });
   const v = await pr; if (!v) return;
   lim = +v.limiar || 2500;
-  const r = await api("POST", `/api/${E.sid}/ct/mar`, { limiar: lim }, "Reduzindo o artefato de metal…");
+  const marcados = $$("#mar-grupos [data-mar-g]").filter(c => c.checked).map(c => M.grupos[+c.dataset.marG]);
+  if (!marcados.length) throw new Error("Marque pelo menos uma região para corrigir");
+  const cortes = marcados.flatMap(g => g.indices);
+  const r = await api("POST", `/api/${E.sid}/ct/mar`, { limiar: lim, cortes }, `Reduzindo o artefato de metal em ${cortes.length} corte(s)…`);
   E.imgs = {}; atualizar(r);
-  if (r.mar && M.indices && M.indices.length) E.idx.axial = M.indices[Math.floor(M.indices.length / 2)];
+  E.idx.axial = cortes[Math.floor(cortes.length / 2)];
   carregarCortes();
   aviso(`Artefato reduzido em ${r.mar.cortes} corte(s) (mudança média de ${r.mar.mudanca_media_hu} HU neles). Confira a imagem; para voltar, Ferramentas › Reduzir artefato de metal › Desfazer.`, true);
 }

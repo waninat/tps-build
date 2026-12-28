@@ -1807,12 +1807,16 @@ class Sessao:
         cz = self.ct.axes()[2]
         ks = [int(k) for k in np.nonzero(m.any(axis=(1, 2)))[0]]
         sp = self.ct.spacing
-        return {"limiar_hu": float(limiar_hu), "cortes": len(ks), "indices": ks,
+        vcc = float(sp[0] * sp[1] * sp[2]) / 1000.0
+        grupos = [{"de": g["de"], "ate": g["ate"], "cortes": len(g["cortes"]), "indices": g["cortes"],
+                   "z_min": float(min(cz[g["de"]], cz[g["ate"]])), "z_max": float(max(cz[g["de"]], cz[g["ate"]])),
+                   "volume_cc": round(g["voxels"] * vcc, 2)} for g in mar.grupos_de_metal(m)]
+        return {"limiar_hu": float(limiar_hu), "cortes": len(ks), "indices": ks, "grupos": grupos,
                 "z_min": float(cz[ks[0]]) if ks else None, "z_max": float(cz[ks[-1]]) if ks else None,
                 "volume_cc": round(float(m.sum()) * float(sp[0] * sp[1] * sp[2]) / 1000.0, 2),
                 "hu_max": float(self.ct.hu.max()), "aplicada": getattr(self, "mar_info", None)}
 
-    def reduzir_artefato_metal(self, limiar_hu: float = 2500.0, progresso=None) -> dict:
+    def reduzir_artefato_metal(self, limiar_hu: float = 2500.0, progresso=None, cortes: list | None = None) -> dict:
         """Reduz as rajadas de artefato metálico (NMAR) nos cortes que têm metal. A TC original (DICOM) não muda: os
         cortes corrigidos ficam num arquivo ao lado, na pasta do caso, e são reaplicados ao abrir; dá para desfazer."""
         from tps.imaging import mar
@@ -1824,9 +1828,11 @@ class Sessao:
             raise ErroUsuario("Limiar do metal entre 500 e 30000 HU")
         if getattr(self, "mar_info", None):
             raise ErroUsuario("A redução de artefato já foi aplicada nesta TC: desfaça antes de refazer com outro limiar")
-        novo, ks = mar.corrigir_volume(self.ct.hu, float(limiar_hu), progresso=progresso)
+        novo, ks = mar.corrigir_volume(self.ct.hu, float(limiar_hu), cortes=cortes, progresso=progresso,
+                                       px_mm=float(self.ct.spacing[0]))
         if not ks:
-            raise ErroUsuario(f"Nenhum metal acima de {float(limiar_hu):.0f} HU (o máximo da TC é "
+            raise ErroUsuario("Nenhum dos cortes escolhidos tem metal" if cortes is not None else
+                              f"Nenhum metal acima de {float(limiar_hu):.0f} HU (o máximo da TC é "
                               f"{float(self.ct.hu.max()):.0f} HU): baixe o limiar")
         cz = self.ct.axes()[2]
         idx = np.array(ks, int)

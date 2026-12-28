@@ -203,7 +203,16 @@ def test_reducao_de_artefato_metalico(cli, tmp_path):
     fora = corpo & ~ndimage.binary_dilation(metal, iterations=3)
     antes = np.abs(hu_art - verdade)[fora].mean()
     m3 = M.mascara_do_metal(hu_art[None], 2500)[0]
-    assert np.array_equal(m3, metal)
+    assert (m3 & metal).sum() == metal.sum() and not (m3 & ~ndimage.binary_dilation(metal, iterations=4)).any()
+    # brilho encostado na borda do campo de reconstrução (braço truncado) não é metal; e os grupos ao longo de z
+    vol = np.full((12, n, n), -1000.0, np.float32)
+    vol[2:5, 90:96, 90:96] = 3071
+    vol[9, 100:104, 100:104] = 3071
+    vol[6, 94:98, 2:5] = 3071                                       # na borda do campo
+    mm = M.mascara_do_metal(vol, 2500)
+    assert not mm[6].any() and mm[2].sum() == 36
+    assert [(g["de"], g["ate"]) for g in M.grupos_de_metal(mm, folga=3)] == [(2, 4), (9, 9)]
+    assert [(g["de"], g["ate"]) for g in M.grupos_de_metal(mm, folga=4)] == [(2, 9)]
     cor = M.corrigir_corte(hu_art, m3)
     depois = np.abs(cor - verdade)[fora].mean()
     assert antes > 40 and depois < 0.35 * antes                     # o artefato cai para menos de um terço
@@ -225,6 +234,9 @@ def test_reducao_de_artefato_metalico(cli, tmp_path):
     s = _sessao(pasta)
     info = s.metal_na_tc(2500)
     assert info["cortes"] == 3 and info["aplicada"] is None
+    assert len(info["grupos"]) == 1 and info["grupos"][0]["cortes"] == 3 and info["grupos"][0]["indices"] == info["indices"]
+    with pytest.raises(Exception, match="escolhidos"):
+        s.reduzir_artefato_metal(2500, cortes=[0, 1])
     orig = s.ct.hu.copy()
     eta0 = s.grade.eta.copy()
     r = s.reduzir_artefato_metal(2500)

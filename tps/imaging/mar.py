@@ -2,10 +2,13 @@
 
 Método NMAR (Meyer et al., Med Phys 2010), corte a corte:
 
-1. o metal é o que passa de um limiar de HU; ele é tirado da imagem (trocado pelo tecido em volta) e volta no fim;
-2. a imagem sem o metal é reprojetada (sinograma de feixes paralelos) e o traço do metal é marcado no sinograma;
+1. o metal é o que passa de um limiar de HU (mais a casca dele); ele é tirado da imagem (trocado pelo tecido em
+   volta) e volta no fim;
+2. a imagem sem o metal é reprojetada (sinograma de feixes paralelos) e o traço do metal, com 4 mm de folga, é
+   marcado no sinograma;
 3. monta-se uma imagem "prévia" sem artefato a partir de uma primeira correção por interpolação linear — ar em
-   zero, osso com o valor dele e o resto (tecido mole, gordura, pulmão) bem suavizado;
+   zero, tecido mole chapado, pulmão bem suavizado e osso com o valor dele; a prévia é refeita uma segunda vez a
+   partir do resultado da primeira passada;
 4. o sinograma é dividido pelo da prévia (fica quase plano), interpolado através do traço do metal e multiplicado
    de volta — é o que evita os artefatos novos que a interpolação simples cria perto de osso;
 5. só a DIFERENÇA entre o sinograma corrigido e o original é reconstruída (retroprojeção filtrada) e somada à
@@ -109,8 +112,15 @@ def _interpolar_traco(p: np.ndarray, traco: np.ndarray) -> np.ndarray:
     return out
 
 
-def corrigir_corte(hu: np.ndarray, metal: np.ndarray, suavizar_px: float = 1.5) -> np.ndarray:
-    """NMAR num corte [ny, nx] (HU). `metal`: máscara do metal no corte. Devolve o corte corrigido (HU, float32)."""
+def corrigir_corte(hu: np.ndarray, metal: np.ndarray, px_mm: float = 1.0, traco_mm: float = 4.0,
+                   passadas: int = 2) -> np.ndarray:
+    """NMAR num corte [ny, nx] (HU). `metal`: máscara do metal no corte. Devolve o corte corrigido (HU, float32).
+
+    Ajustado num caso real (porta metálica de expansor de mama, TC de 0,98 mm): o que mais pesou foi a largura do
+    traço — com o traço só do tamanho do metal sobravam riscos claros atravessando o coração; com 4 mm de folga
+    (o clarão em volta do metal também está corrompido) eles somem — e a prévia em classes chapadas feita em
+    duas passadas (a segunda parte do resultado da primeira, que já tem bem menos risco que a interpolação linear).
+    """
     if not metal.any():
         return hu.astype(np.float32)
     ny, nx = hu.shape
@@ -123,63 +133,102 @@ def corrigir_corte(hu: np.ndarray, metal: np.ndarray, suavizar_px: float = 1.5) 
     met[oy:oy + ny, ox:ox + nx] = metal
     cos, sen = _angulos(n)
     nd = int(np.ceil(n * np.sqrt(2))) + 2
+    px = max(float(px_mm), 0.2)
     # O metal sai da imagem antes de reprojetar (troca-se pelo tecido em volta) e volta no fim. Assim a diferença
     # que é reconstruída contém só o artefato, e não o próprio metal — reconstruir a retirada de um objeto tão
     # denso espalhava ondulações de dezenas de HU pelo corte inteiro.
-    borda = ndimage.binary_dilation(met, iterations=4) & ~ndimage.binary_dilation(met, iterations=1)
+    borda = ndimage.binary_dilation(met, iterations=5) & ~ndimage.binary_dilation(met, iterations=2)
     viz = mu[borda & (mu > 0.5) & (mu < 1.4)]
     base = mu.copy()
     base[met] = float(np.median(viz)) if viz.size else 1.0
     p = _radon(base, cos, sen, nd)
-    traco = _radon(ndimage.binary_dilation(met, iterations=1).astype(np.float32), cos, sen, nd) > 0.05
-    # 1ª passada: interpolação linear simples, só para montar a prévia
+    larga = ndimage.binary_dilation(met, iterations=max(1, int(round(traco_mm / px))))
+    traco = _radon(larga.astype(np.float32), cos, sen, nd) > 0.05
+    # 1ª aproximação: interpolação linear simples, só para montar a prévia
     p_li = _interpolar_traco(p, traco)
-    li = base + _retroprojetar(_filtrar(p_li - p), cos, sen, n)
-    li = ndimage.gaussian_filter(li, suavizar_px)
-    # prévia: ar em zero, osso com o valor dele, e o resto (tecido mole, gordura, pulmão) com o valor bem suavizado
-    # — em vez de um valor só para todo o tecido, que no tórax (pulmão) deixava a prévia longe da imagem
-    mole = ndimage.gaussian_filter(np.clip(li, 0.0, 1.25), 2.5 * suavizar_px)
-    previa = np.where(li < 0.12, 0.0, np.where(li < 1.25, mole, li)).astype(np.float32)
-    previa = ndimage.gaussian_filter(previa, 0.7)
-    pp = _radon(previa, cos, sen, nd)
-    # normaliza, interpola através do traço e desnormaliza
-    eps = 1.0
-    norm = np.where(pp > eps, p / np.maximum(pp, eps), 0.0).astype(np.float32)
-    norm_i = _interpolar_traco(norm, traco)
-    p_cor = np.where(traco, np.where(pp > eps, norm_i * pp, p_li), p).astype(np.float32)
+    fonte = base + _retroprojetar(_filtrar(p_li - p), cos, sen, n)
+    p_cor = p_li
+    eps = 20.0                                          # raio com pouco caminho na prévia: não dá para normalizar
+    for _ in range(max(1, int(passadas))):
+        # prévia sem risco: ar = 0, tecido mole = 1 (chapado), pulmão bem suavizado, osso com o valor dele
+        s = ndimage.gaussian_filter(fonte, 2.0 / px)
+        s2 = ndimage.median_filter(s, size=5)
+        pulmao = ndimage.gaussian_filter(np.clip(fonte, 0.0, 1.0), 6.0 / px)
+        previa = np.where(s2 < 0.15, 0.0, np.where(s2 < 0.80, pulmao, 1.0)).astype(np.float32)
+        osso = (s2 > 1.22) & ~ndimage.binary_dilation(met, iterations=1)
+        previa[osso] = s[osso]
+        previa = ndimage.gaussian_filter(previa, 0.8)
+        pp = _radon(previa, cos, sen, nd)
+        ok = pp > eps
+        norm = np.where(ok, p / np.maximum(pp, eps), 1.0).astype(np.float32)
+        norm_i = _interpolar_traco(norm, traco)
+        p_cor = np.where(traco, np.where(ok, norm_i * pp, p_li), p).astype(np.float32)
+        fonte = base + _retroprojetar(_filtrar(p_cor - p), cos, sen, n)
     # a correção (em HU) é somada à imagem original: onde não há o que corrigir, o voxel fica exatamente como era
     # (inclusive o ar abaixo de −1000 HU e o preenchimento de fora do campo de reconstrução)
-    delta = _retroprojetar(_filtrar(p_cor - p), cos, sen, n)[oy:oy + ny, ox:ox + nx] * 1000.0
+    delta = (fonte - base)[oy:oy + ny, ox:ox + nx] * 1000.0
     orig = hu.astype(np.float32)
     saida = orig + delta
     saida[metal] = orig[metal]
     return np.clip(saida, min(float(orig.min()), -1000.0), None).astype(np.float32)
 
 
-def mascara_do_metal(hu: np.ndarray, limiar_hu: float = 2500.0, minimo_px: int = 4) -> np.ndarray:
-    """Metal no volume [nz, ny, nx]: acima do limiar, em pedaços de pelo menos `minimo_px` voxels por corte."""
-    m = hu >= float(limiar_hu)
-    for k in range(m.shape[0]):
-        if not m[k].any():
-            continue
-        rot, n = ndimage.label(m[k])
-        if n:
-            tam = ndimage.sum(m[k], rot, index=np.arange(1, n + 1))
-            m[k] = np.isin(rot, np.nonzero(tam >= minimo_px)[0] + 1)
+def _metal_do_corte(im: np.ndarray, limiar_hu: float, minimo_px: int, crescer_px: int = 4) -> np.ndarray:
+    """Metal num corte: o núcleo acima do limiar, crescido até 80 % do limiar a no máximo `crescer_px` dele (a
+    casca do metal, que a média de volume deixa abaixo do limiar). Sai o que encosta na borda do campo de
+    reconstrução: ali o brilho é do truncamento (braço fora do campo), não de metal."""
+    nucleo = im >= limiar_hu
+    if not nucleo.any():
+        return nucleo
+    perto = ndimage.binary_dilation(nucleo, iterations=crescer_px)
+    rot, _ = ndimage.label((im >= 0.8 * limiar_hu) & perto)
+    m = np.isin(rot, np.unique(rot[nucleo])) & (rot > 0)
+    ny, nx = im.shape
+    yy, xx = np.ogrid[:ny, :nx]
+    r = np.hypot(yy - (ny - 1) / 2, xx - (nx - 1) / 2)
+    rot, n = ndimage.label(m)
+    for i in range(1, n + 1):
+        c = rot == i
+        if c.sum() < minimo_px or r[c].max() > 0.94 * min(ny, nx) / 2:
+            m[c] = False
     return m
 
 
+def mascara_do_metal(hu: np.ndarray, limiar_hu: float = 2500.0, minimo_px: int = 4) -> np.ndarray:
+    """Metal no volume [nz, ny, nx], corte a corte (ver `_metal_do_corte`)."""
+    m = np.zeros(hu.shape, bool)
+    for k in np.nonzero((hu >= float(limiar_hu)).any(axis=(1, 2)))[0]:
+        m[k] = _metal_do_corte(hu[k], float(limiar_hu), minimo_px)
+    return m
+
+
+def grupos_de_metal(metal: np.ndarray, folga: int = 3) -> list[dict]:
+    """Regiões da TC com metal, ao longo de z: cortes seguidos (ou separados por até `folga` cortes sem metal).
+    Cada uma: {"de", "ate", "cortes": [índices], "voxels"} — quem usa escolhe quais corrigir (o brilho de coroas e
+    esmalte dos dentes passa do limiar como se fosse metal, e corrigir ali costuma piorar a imagem)."""
+    ks = [int(k) for k in np.nonzero(metal.any(axis=(1, 2)))[0]]
+    grupos: list[list[int]] = []
+    for k in ks:
+        if grupos and k - grupos[-1][-1] <= folga + 1:
+            grupos[-1].append(k)
+        else:
+            grupos.append([k])
+    return [{"de": g[0], "ate": g[-1], "cortes": g, "voxels": int(metal[g].sum())} for g in grupos]
+
+
 def corrigir_volume(hu: np.ndarray, limiar_hu: float = 2500.0, cortes: list[int] | None = None,
-                    progresso=None) -> tuple[np.ndarray, list[int]]:
-    """Aplica o NMAR aos cortes que têm metal (ou aos pedidos). Devolve (volume corrigido int16, índices mexidos)."""
+                    progresso=None, px_mm: float = 1.0) -> tuple[np.ndarray, list[int]]:
+    """Aplica o NMAR aos cortes que têm metal (ou, deles, aos pedidos). Devolve (volume corrigido, índices mexidos)."""
     metal = mascara_do_metal(hu, limiar_hu)
     com = [k for k in range(hu.shape[0]) if metal[k].any()]
     if cortes is not None:
-        com = [k for k in com if k in set(int(c) for c in cortes)]
+        quero = set(int(c) for c in cortes)
+        com = [k for k in com if k in quero]
     out = hu.copy()
+    inteiro = np.issubdtype(hu.dtype, np.integer)
     for n, k in enumerate(com):
-        out[k] = np.rint(corrigir_corte(hu[k], metal[k])).astype(hu.dtype) if np.issubdtype(hu.dtype, np.integer) \
-            else corrigir_corte(hu[k], metal[k]).astype(hu.dtype)
+        c = corrigir_corte(hu[k], metal[k], px_mm=px_mm)
+        out[k] = np.rint(c).astype(hu.dtype) if inteiro else c.astype(hu.dtype)
         if progresso:
             progresso(n + 1, len(com))
     return out, com

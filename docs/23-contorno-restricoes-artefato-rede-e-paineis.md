@@ -111,3 +111,34 @@ sessão. Ações repetidas em sequência (cada pincelada é um registro) viram u
   painel se recolhe na borda — as laterais viram uma tira com os nomes das abas, o de baixo fica só com a linha de
   abas — e abre por cima das imagens quando o mouse passa, fechando ao sair (espera enquanto se digita num campo
   ou se escolhe numa lista). Exibir tem "Fixar todos" e "Painéis escondidos na borda". A escolha fica guardada.
+
+
+## Artefato de metal: ajuste num caso real (28/12, depois da 0.9.24)
+
+Caso: mama direita com expansor e porta metálica, TC GE de 0,98 mm × 2,5 mm, 12 cortes com a porta. Na 0.9.24 a
+correção tirava parte das faixas mas deixava riscos claros atravessando o coração e mexia na arcada dentária, que
+nem tinha artefato. O que mudou em `tps/imaging/mar.py`:
+
+- **Traço do metal com 4 mm de folga.** Foi o que mais pesou: o clarão em volta do metal também está corrompido
+  no sinograma; com o traço só do tamanho do metal sobravam os riscos claros.
+- **Prévia em classes chapadas, em duas passadas**: ar = 0, tecido mole = 1, pulmão bem suavizado, osso com o
+  valor dele. A segunda passada parte do resultado da primeira (que já tem bem menos risco que a interpolação
+  linear). A prévia suavizada da 0.9.24 carregava os riscos da interpolação linear para dentro da correção.
+- **Máscara do metal**: núcleo acima do limiar crescido até 80 % dele a no máximo 4 voxels (a casca do metal), e
+  fora o que encosta na borda do campo de reconstrução (o brilho de braço truncado era tratado como metal).
+- **Escolha de onde corrigir.** A janela lista as regiões com metal ao longo de z, e só a que contém o corte na
+  tela vem marcada. Esmalte, coroas e obturações saturam como metal (neste caso, 21 cortes da arcada), e corrigir
+  a arcada piora a imagem — não há como separar dente de metal só pelo HU.
+
+Resultado no caso (12 cortes da porta, 18 s em 2 núcleos):
+
+| | Antes | Depois |
+|---|---|---|
+| tecido a até 4,5 cm do metal abaixo de −200 HU (faixas escuras) | 10,1 % | 2,1 % |
+| idem, acima de 250 HU (clarão) | 8,7 % | 1,4 % |
+| PTV da mama, densidade relativa nos cortes corrigidos | 1,049 ± 0,256 | 1,041 ± 0,200 |
+| coração, idem | 1,049 ± 0,029 | 1,049 ± 0,033 |
+
+O que sobra: riscos fracos novos atravessando o coração nos cortes em que o artefato original era leve (o desvio
+padrão no coração sobe de 0,029 para 0,033), e um resto de risco dentro do expansor nos dois cortes piores. No
+teste sintético o erro médio fora do metal vai de 108 para 19 HU. Continua sem teste em prótese de quadril.

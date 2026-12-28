@@ -792,7 +792,8 @@ def ct_mar(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
         if d.get("desfazer"):
             r = s.desfazer_artefato_metal()
         else:
-            r = s.reduzir_artefato_metal(float(d.get("limiar", 2500.0)))
+            r = s.reduzir_artefato_metal(float(d.get("limiar", 2500.0)),
+                                         cortes=[int(k) for k in d["cortes"]] if d.get("cortes") is not None else None)
     auditar(u, "artefato_metal_desfeito" if d.get("desfazer") else "artefato_metal_reduzido", s,
             limiar=d.get("limiar"), cortes=(r.get("mar") or {}).get("cortes"))
     return r
