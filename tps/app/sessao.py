@@ -196,6 +196,7 @@ class Sessao:
             self.ct = read_ct_series(pasta)
         except (ValueError, NotImplementedError) as e:
             raise ErroUsuario(str(e)) from e
+        self.mar_info = self._aplicar_mar_gravado(pasta)     # redução de artefato metálico feita antes neste caso
         if (self.ct.patient_position or "HFS") != "HFS":
             raise ErroUsuario(f"Posição do paciente {self.ct.patient_position}: esta versão só aceita HFS")
         rs, cands = None, []
@@ -1762,6 +1763,100 @@ class Sessao:
             del self._mu_drr_cache
         self._registrar(f"TC estendida: +{cabeca} corte(s) no sentido da cabeça e +{pes} no dos pés "
                         f"({len(criados)} cortes copiados da extremidade; agora {self.ct.hu.shape[0]} cortes)")
+        return self.resumo()
+
+    # ---------------------------------------------------------------- artefato metálico
+    ARQ_MAR = "mar_tps.npz"
+
+    def _aplicar_mar_gravado(self, pasta) -> dict | None:
+        """Se a pasta do caso tem a redução de artefato gravada (e ela casa com a TC), troca os cortes corrigidos."""
+        arq = Path(pasta) / self.ARQ_MAR
+        if not arq.exists():
+            return None
+        try:
+            d = np.load(arq)
+            idx, hu, z = d["indices"], d["hu"], d["z"]
+            cz = self.ct.axes()[2]
+            if hu.shape[1:] != self.ct.hu.shape[1:] or idx.max() >= len(cz) or not np.allclose(cz[idx], z, atol=0.05):
+                return {"erro": "a redução de artefato gravada não casa mais com a TC e foi ignorada"}
+            self.ct.hu[idx] = hu.astype(self.ct.hu.dtype)
+            return {"cortes": int(len(idx)), "limiar_hu": float(d["limiar_hu"]), "z_min": float(z.min()),
+                    "z_max": float(z.max())}
+        except Exception as e:  # noqa: BLE001
+            return {"erro": f"redução de artefato gravada ilegível ({e})"}
+
+    def _refazer_densidade(self):
+        """A imagem mudou (mesma geometria): refaz a densidade da grade de dose, sem mexer nas estruturas."""
+        g0 = self.grade
+        vox = float(g0.z[1] - g0.z[0]) if len(g0.z) > 1 else float(g0.x[1] - g0.x[0])
+        caixa = ((float(g0.x[0]), float(g0.x[-1])), (float(g0.y[0]), float(g0.y[-1])), (float(g0.z[0]), float(g0.z[-1])))
+        g = calculo.grade_de_dose(self.ct, self.curva, vox, caixa)
+        if g.eta.shape != g0.eta.shape:
+            raise ErroUsuario("A grade de dose não pôde ser refeita no mesmo tamanho; reabra o caso")
+        self.grade = g
+        self.eta_ct = g.eta.copy()
+        self._mascarar_fora_do_corpo()
+        if hasattr(self, "_mu_drr_cache"):
+            del self._mu_drr_cache
+
+    def metal_na_tc(self, limiar_hu: float = 2500.0) -> dict:
+        """Quanto metal há na TC acima do limiar (para decidir a redução de artefato) e se ela já foi aplicada."""
+        from tps.imaging import mar
+        self._exigir(self.tipo == "ct", "Só em TC de paciente")
+        m = mar.mascara_do_metal(self.ct.hu, float(limiar_hu))
+        cz = self.ct.axes()[2]
+        ks = [int(k) for k in np.nonzero(m.any(axis=(1, 2)))[0]]
+        sp = self.ct.spacing
+        return {"limiar_hu": float(limiar_hu), "cortes": len(ks), "indices": ks,
+                "z_min": float(cz[ks[0]]) if ks else None, "z_max": float(cz[ks[-1]]) if ks else None,
+                "volume_cc": round(float(m.sum()) * float(sp[0] * sp[1] * sp[2]) / 1000.0, 2),
+                "hu_max": float(self.ct.hu.max()), "aplicada": getattr(self, "mar_info", None)}
+
+    def reduzir_artefato_metal(self, limiar_hu: float = 2500.0, progresso=None) -> dict:
+        """Reduz as rajadas de artefato metálico (NMAR) nos cortes que têm metal. A TC original (DICOM) não muda: os
+        cortes corrigidos ficam num arquivo ao lado, na pasta do caso, e são reaplicados ao abrir; dá para desfazer."""
+        from tps.imaging import mar
+        self._exigir(self.tipo == "ct", "Só em TC de paciente")
+        if self.plano is not None or self.outros_planos:
+            raise ErroUsuario("Reduza o artefato antes de criar o plano: a densidade muda e as doses já calculadas "
+                              "deixariam de valer. Tire os planos da sessão e repita")
+        if not 500.0 <= float(limiar_hu) <= 30000.0:
+            raise ErroUsuario("Limiar do metal entre 500 e 30000 HU")
+        if getattr(self, "mar_info", None):
+            raise ErroUsuario("A redução de artefato já foi aplicada nesta TC: desfaça antes de refazer com outro limiar")
+        novo, ks = mar.corrigir_volume(self.ct.hu, float(limiar_hu), progresso=progresso)
+        if not ks:
+            raise ErroUsuario(f"Nenhum metal acima de {float(limiar_hu):.0f} HU (o máximo da TC é "
+                              f"{float(self.ct.hu.max()):.0f} HU): baixe o limiar")
+        cz = self.ct.axes()[2]
+        idx = np.array(ks, int)
+        novo[idx] = np.clip(np.rint(novo[idx]), -32768, 32767)      # o que fica na sessão é o que vai para o arquivo
+        dif = float(np.abs(novo[idx].astype(np.float32) - self.ct.hu[idx].astype(np.float32)).mean())
+        np.savez_compressed(Path(self.pasta_ct) / self.ARQ_MAR, indices=idx, hu=np.rint(novo[idx]).astype(np.int16),
+                            z=cz[idx], limiar_hu=float(limiar_hu))
+        self.ct.hu[idx] = novo[idx]
+        self.mar_info = {"cortes": len(ks), "limiar_hu": float(limiar_hu), "z_min": float(cz[idx].min()),
+                         "z_max": float(cz[idx].max())}
+        self._refazer_densidade()
+        self._registrar(f"Artefato metálico reduzido (NMAR) em {len(ks)} corte(s), z de {cz[idx].min():.0f} a "
+                        f"{cz[idx].max():.0f} mm, metal ≥ {float(limiar_hu):.0f} HU; mudança média de {dif:.0f} HU nesses "
+                        "cortes. A TC original (DICOM) não foi alterada")
+        return {**self.resumo(), "mar": {**self.mar_info, "mudanca_media_hu": round(dif, 1)}}
+
+    def desfazer_artefato_metal(self) -> dict:
+        self._exigir(self.tipo == "ct", "Só em TC de paciente")
+        if not getattr(self, "mar_info", None):
+            raise ErroUsuario("Esta TC não tem redução de artefato aplicada")
+        if self.plano is not None or self.outros_planos:
+            raise ErroUsuario("Tire os planos da sessão antes de desfazer a redução de artefato")
+        (Path(self.pasta_ct) / self.ARQ_MAR).unlink(missing_ok=True)
+        try:
+            self.ct = read_ct_series(self.pasta_ct)
+        except (ValueError, NotImplementedError, OSError) as e:
+            raise ErroUsuario(f"Não foi possível reler a TC: {e}") from e
+        self.mar_info = None
+        self._refazer_densidade()
+        self._registrar("Redução de artefato metálico desfeita: TC original de volta")
         return self.resumo()
 
     def _rasterizar(self, e: Estrutura):
@@ -4094,7 +4189,7 @@ class Sessao:
                             "z": [float(g.z[0]), float(g.z[-1]), len(g.z)]}
             cx, cy, cz = self.ct.axes()
             out["ct"] = {"x": [float(cx[0]), float(cx[-1]), len(cx)], "y": [float(cy[0]), float(cy[-1]), len(cy)],
-                         "z": [float(cz[0]), float(cz[-1]), len(cz)]}
+                         "z": [float(cz[0]), float(cz[-1]), len(cz)], "mar": getattr(self, "mar_info", None)}
         if p:
             pts = []
             for pt in p.pontos:

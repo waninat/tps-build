@@ -2381,6 +2381,7 @@ async function acao(a) {
     case "salvar": clicar("#b-salvar"); break;
     case "salvar-como": await salvarComo(); break;
     case "estender-ct": await estenderCt(); break;
+    case "mar-ct": await reduzirArtefato(); break;
     case "apagar-plano": await apagarPlanoAtual(); break;
     case "relatorio": clicar("#b-relatorio"); break;
     case "rel-medico": clicar("#b-rel-medico"); break;
@@ -2639,6 +2640,38 @@ async function assistente(textoIni) {
   }
   if (r2.criar.length) atualizar(await api("GET", `/api/${E.sid}`)); else listarObjetivos();
   abaEsquerda("otim");
+}
+
+// ---- redução de artefato metálico (rajadas claras e escuras em volta de prótese, obturação, clipe…)
+async function reduzirArtefato() {
+  const r0 = E.resumo; if (!r0 || !r0.ct) throw new Error("Abra uma TC primeiro");
+  if (r0.tipo !== "ct") throw new Error("Só em TC de paciente");
+  let lim = 2500;
+  let M = await api("GET", `/api/${E.sid}/ct/metal?limiar=${lim}`);
+  if (M.aplicada && !M.aplicada.erro) {
+    const v = await modal("Artefato de metal — já reduzido", `<p>Esta TC já está com o artefato reduzido em <b>${M.aplicada.cortes} corte(s)</b>
+      (z de ${M.aplicada.z_min.toFixed(0)} a ${M.aplicada.z_max.toFixed(0)} mm, metal ≥ ${M.aplicada.limiar_hu.toFixed(0)} HU).</p>
+      <p class="pequeno-txt">Desfazer devolve a imagem original (os arquivos DICOM nunca foram alterados). Só sem plano na sessão.</p>`, { ok: "Desfazer a redução" });
+    if (!v) return;
+    const r = await api("POST", `/api/${E.sid}/ct/mar`, { desfazer: true }, "Voltando à TC original…");
+    E.imgs = {}; atualizar(r); carregarCortes(); aviso("TC original de volta", true); return;
+  }
+  const texto = (m) => m.cortes ? `<b>${m.cortes} corte(s)</b> com metal (z de ${m.z_min.toFixed(0)} a ${m.z_max.toFixed(0)} mm, ${m.volume_cc} cm³).`
+    : `Nenhum metal acima deste limiar (o máximo da TC é ${m.hu_max.toFixed(0)} HU).`;
+  const pr = modal("Reduzir artefato de metal na TC", `<p class="pequeno-txt">Tira as rajadas claras e escuras que saem do metal (prótese, obturação, clipe), corte a corte,
+      só nos cortes que têm metal. O metal em si fica como está: atribua a densidade dele pela estrutura. A imagem corrigida é uma
+      <b>aproximação</b> (não há os dados brutos do tomógrafo): confira os cortes depois. A TC original (DICOM) não é alterada e dá para desfazer.</p>
+    <div class="linha2"><label title="o que estiver acima deste valor é tratado como metal. TC comum satura em 3071 HU; com escala estendida o metal passa disso">Metal a partir de (HU)<input name="limiar" id="mar-lim" type="number" min="500" max="30000" step="100" value="${lim}"></label>
+      <div class="pequeno-txt" id="mar-info" style="align-self:end">${texto(M)}</div></div>
+    <p class="pequeno-txt">Use antes de criar o plano. Leva de 1 a 3 segundos por corte.</p>`, { ok: "Reduzir" });
+  $("#mar-lim").onchange = () => tentar(async () => { M = await api("GET", `/api/${E.sid}/ct/metal?limiar=${+$("#mar-lim").value || 2500}`); $("#mar-info").innerHTML = texto(M); });
+  const v = await pr; if (!v) return;
+  lim = +v.limiar || 2500;
+  const r = await api("POST", `/api/${E.sid}/ct/mar`, { limiar: lim }, "Reduzindo o artefato de metal…");
+  E.imgs = {}; atualizar(r);
+  if (r.mar && M.indices && M.indices.length) E.idx.axial = M.indices[Math.floor(M.indices.length / 2)];
+  carregarCortes();
+  aviso(`Artefato reduzido em ${r.mar.cortes} corte(s) (mudança média de ${r.mar.mudanca_media_hu} HU neles). Confira a imagem; para voltar, Ferramentas › Reduzir artefato de metal › Desfazer.`, true);
 }
 
 // ---- estender a TC repetindo o último corte de cada extremidade

@@ -691,6 +691,34 @@ def aplicar_modelo(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     return r
 
 
+@app.get("/api/{sid}/ct/metal")
+def ct_metal(sid: str, limiar: float = 2500.0, u: dict = Depends(usuario)):
+    """Quanto metal há na TC acima do limiar, e se a redução de artefato já foi aplicada."""
+    return _s(sid).metal_na_tc(limiar)
+
+
+@app.post("/api/{sid}/ct/mar")
+def ct_mar(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
+    """Reduz (ou desfaz) o artefato metálico da TC. Recusa se já há planos salvos nesta TC: a dose deles foi
+    calculada na imagem como estava."""
+    from tps.app import workflow as WF
+    s = _s(sid)
+    pasta = WF._res(s.pasta_ct) if getattr(s, "pasta_ct", None) else None
+    salvos = [p.get("rotulo") for p in banco().planos() if p.get("arquivo") and WF.pasta_do_plano(p["arquivo"]) == pasta]
+    if salvos:
+        raise ErroUsuario(f"Há plano(s) salvo(s) nesta TC ({', '.join(str(x) for x in salvos[:5])}): a dose deles "
+                                 "foi calculada na imagem como está. Apague-os (ou trabalhe numa cópia do caso) antes de "
+                          "mudar a imagem")
+    with TRAVA(sid):
+        if d.get("desfazer"):
+            r = s.desfazer_artefato_metal()
+        else:
+            r = s.reduzir_artefato_metal(float(d.get("limiar", 2500.0)))
+    auditar(u, "artefato_metal_desfeito" if d.get("desfazer") else "artefato_metal_reduzido", s,
+            limiar=d.get("limiar"), cortes=(r.get("mar") or {}).get("cortes"))
+    return r
+
+
 @app.post("/api/{sid}/ct/estender")
 def ct_estender(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
     """Acrescenta cortes à TC (cabeça, pés ou os dois), repetindo o último corte de cada extremidade."""

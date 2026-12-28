@@ -164,3 +164,81 @@ def test_conjuntos_de_restricoes_por_fracionamento(cli):
     assert any(q["metrica"] == "V100%" for q in rr["resultados"])
     r = _ok(c.post(f"/api/{sid}/restricoes/conjunto", json={"id": None}))
     assert r["plano"]["protocolo_restricoes"] is None and r["resultado"]["restricoes"]["conjunto"] is None
+
+
+def test_reducao_de_artefato_metalico(cli, tmp_path):
+    """NMAR numa imagem sintética com duas hastes de metal e artefato simulado no sinograma; e o caminho pela sessão:
+    grava ao lado da TC, reaplica ao reabrir, desfaz."""
+    import shutil
+
+    from scipy import ndimage
+
+    from tps.imaging import mar as M
+    n = 192
+    yy, xx = np.mgrid[:n, :n]
+    c = (n - 1) / 2
+    hu = np.full((n, n), -1000.0, np.float32)
+    corpo = ((xx - c) / 75) ** 2 + ((yy - c) / 52) ** 2 <= 1
+    hu[corpo] = 30
+    hu[((xx - c) / 10) ** 2 + ((yy - c - 26) / 10) ** 2 <= 1] = 700
+    metal = np.zeros((n, n), bool)
+    for sx in (-1, 1):
+        metal |= ((xx - c - sx * 45) / 5) ** 2 + ((yy - c) / 5) ** 2 <= 1
+    verdade = hu.copy()
+    verdade[metal] = 3071
+    mu = np.clip((verdade + 1000) / 1000, 0, None)
+    mu[metal] = 9.0
+    cos, sen = M._angulos(n)
+    nd = int(np.ceil(n * np.sqrt(2))) + 2
+    p = M._radon(mu.astype(np.float32), cos, sen, nd)
+    # a reprojeção seguida da retroprojeção filtrada devolve a imagem (escala certa)
+    ida_volta = M._retroprojetar(M._filtrar(p), cos, sen, n)
+    longe = corpo & ~ndimage.binary_dilation(metal, iterations=8)
+    assert np.abs(ida_volta - mu)[longe].mean() < 0.05
+    pm = M._radon(metal.astype(np.float32), cos, sen, nd)
+    p_art = np.where(pm > 0, np.minimum(p - 0.035 * pm ** 2, p.max() * 0.55), p)
+    art = mu + M._retroprojetar(M._filtrar((p_art - p).astype(np.float32)), cos, sen, n)
+    hu_art = np.clip(art * 1000 - 1000, -1024, 3071).astype(np.float32)
+    hu_art[metal] = 3071
+    fora = corpo & ~ndimage.binary_dilation(metal, iterations=3)
+    antes = np.abs(hu_art - verdade)[fora].mean()
+    m3 = M.mascara_do_metal(hu_art[None], 2500)[0]
+    assert np.array_equal(m3, metal)
+    cor = M.corrigir_corte(hu_art, m3)
+    depois = np.abs(cor - verdade)[fora].mean()
+    assert antes > 40 and depois < 0.35 * antes                     # o artefato cai para menos de um terço
+    assert np.array_equal(cor[metal], hu_art[metal])                # o metal fica como estava
+    assert np.allclose(M.corrigir_corte(verdade * 0 + 30, np.zeros((n, n), bool)), 30)   # sem metal, nada muda
+    # pela sessão, numa cópia do fantoma com "metal" posto em 3 cortes
+    import pydicom
+    _, caso = cli
+    pasta = tmp_path / "metal"
+    shutil.copytree(caso, pasta)
+    arqs = sorted(f for f in pasta.iterdir() if f.name.startswith("CT"))
+    for f in arqs[len(arqs) // 2 - 1:len(arqs) // 2 + 2]:
+        ds = pydicom.dcmread(str(f))
+        a = ds.pixel_array.copy()
+        cj, ci = a.shape[0] // 2, a.shape[1] // 2
+        a[cj - 1:cj + 2, ci - 8:ci - 5] = int((3000 - float(ds.RescaleIntercept)) / float(ds.RescaleSlope))
+        ds.PixelData = a.astype(a.dtype).tobytes()
+        ds.save_as(str(f))
+    s = _sessao(pasta)
+    info = s.metal_na_tc(2500)
+    assert info["cortes"] == 3 and info["aplicada"] is None
+    orig = s.ct.hu.copy()
+    eta0 = s.grade.eta.copy()
+    r = s.reduzir_artefato_metal(2500)
+    assert r["mar"]["cortes"] == 3 and r["ct"]["mar"]["cortes"] == 3 and (pasta / "mar_tps.npz").exists()
+    ks = info["indices"]
+    outros = [k for k in range(orig.shape[0]) if k not in ks]
+    assert np.array_equal(s.ct.hu[outros], orig[outros])            # só os cortes com metal mudam
+    assert s.grade.eta.shape == eta0.shape
+    with pytest.raises(Exception, match="já foi aplicada"):
+        s.reduzir_artefato_metal(2500)
+    s2 = _sessao(pasta)                                             # reabrindo: a correção volta
+    assert s2.mar_info["cortes"] == 3 and np.array_equal(s2.ct.hu, s.ct.hu)
+    s2.desfazer_artefato_metal()
+    assert s2.mar_info is None and np.array_equal(s2.ct.hu, orig) and not (pasta / "mar_tps.npz").exists()
+    s2.novo_plano("P", 50, 25, "PTV_fantoma")
+    with pytest.raises(Exception, match="antes de criar o plano"):
+        s2.reduzir_artefato_metal(2500)
