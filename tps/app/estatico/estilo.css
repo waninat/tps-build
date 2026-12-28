@@ -543,3 +543,51 @@ label.rc-item input { width: auto; margin-top: 3px; flex: none; }
 .rc-selo { font-size: 10.5px; padding: 1px 6px; border-radius: 9px; background: #37474f; margin-left: 6px; }
 .rc-selo.ok { background: #2e7d5b; color: #fff; } .rc-selo.nao { background: #5d4037; }
 .rc-lim { font-size: 11.5px; line-height: 1.5; padding: 4px 0 0 2px; font-variant-numeric: tabular-nums; }
+
+/* ---- painéis: esconder de verdade (o centro ocupa a tela) e fixar / esconder sozinho na borda */
+main { position: relative; --w-esq: var(--l-esq, clamp(270px, 23vw, 360px)); --w-dir: var(--l-dir, clamp(260px, 22vw, 360px));
+  grid-template-columns: var(--w-esq) 5px minmax(0, 1fr) 5px var(--w-dir); }
+main > #esquerda { grid-column: 1; grid-row: 1; } main > [data-div=esq] { grid-column: 2; grid-row: 1; }
+main > #meio { grid-column: 3; grid-row: 1; position: relative; }
+main > [data-div=dir] { grid-column: 4; grid-row: 1; } main > #direita { grid-column: 5; grid-row: 1; }
+main.sem-paineis { grid-template-columns: 0 0 minmax(0, 1fr) 0 0; }
+main.sem-paineis > aside, main.sem-paineis > .divisor { display: none; }
+label.fixar { display: inline-flex; flex-direction: row; align-items: center; gap: 3px; font-size: 10.5px; color: var(--mudo, #8b98a5); margin: 0 2px 0 auto;
+  white-space: nowrap; cursor: pointer; flex: none; padding: 0 2px; }
+label.fixar input { width: auto; margin: 0; }
+.abas-esq, .abas-dir { align-items: center; }
+.tira { display: none; }
+/* lateral que se esconde: sobra uma tira com os nomes das abas; passa o mouse (ou clica) e o painel abre por cima */
+main.auto-esq { --w-esq: 24px; } main.auto-dir { --w-dir: 24px; }
+main.auto-esq > [data-div=esq], main.auto-dir > [data-div=dir] { visibility: hidden; width: 0; }
+main.auto-esq:not(.sem-paineis) { grid-template-columns: 24px 0 minmax(0, 1fr) 5px var(--w-dir); }
+main.auto-dir:not(.sem-paineis) { grid-template-columns: var(--w-esq) 5px minmax(0, 1fr) 0 24px; }
+main.auto-esq.auto-dir:not(.sem-paineis) { grid-template-columns: 24px 0 minmax(0, 1fr) 0 24px; }
+aside.auto:not(.aberto) { padding: 0 !important; overflow: hidden !important; }
+aside.auto:not(.aberto) > :not(.tira) { display: none !important; }
+aside.auto:not(.aberto) > .tira { display: flex; flex-direction: column; gap: 2px; padding: 4px 0; height: 100%; align-items: center; cursor: pointer; }
+.tira button { writing-mode: vertical-rl; transform: rotate(180deg); background: transparent; border: 1px solid transparent; color: var(--texto);
+  font-size: 11px; padding: 8px 2px; border-radius: 4px; white-space: nowrap; }
+#direita .tira button { transform: none; }
+.tira button:hover, .tira button.ativa { border-color: var(--acento, #388bfd); color: var(--acento, #58a6ff); }
+aside.auto.aberto { position: absolute; top: 0; bottom: 0; z-index: 45; box-shadow: 0 0 24px rgba(0,0,0,.65); }
+#esquerda.auto.aberto { left: 0; width: var(--l-esq, clamp(270px, 23vw, 360px)); }
+#direita.auto.aberto { right: 0; width: var(--l-dir, clamp(260px, 22vw, 360px)); }
+/* painel de baixo que se esconde: fica só a linha das abas; abre por cima das imagens */
+#meio.auto-doca { padding-bottom: 30px; }
+#meio.auto-doca > [data-div=doca] { display: none; }
+#meio.auto-doca > #doca { position: absolute; left: 0; right: 0; bottom: 0; height: 30px !important; z-index: 40; }
+#meio.auto-doca > #doca:not(.aberto) .doca-corpo { display: none; }
+#meio.auto-doca > #doca.aberto { height: var(--doca, 250px) !important; box-shadow: 0 -8px 24px rgba(0,0,0,.6); }
+#meio.auto-doca #doca-min { display: none; }
+
+/* ---- histórico */
+.hist-topo { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
+.hist-res { border: 1px solid var(--borda); border-radius: 6px; padding: 6px 8px; display: flex; flex-direction: column; gap: 1px; }
+.hist-res > span:first-child { font-size: 10.5px; text-transform: uppercase; letter-spacing: .4px; color: var(--mudo, #8b98a5); }
+.hist-lista { max-height: 46vh; overflow: auto; }
+.hist-lista td { vertical-align: top; }
+#modal .caixa:has(.hist-topo) { width: min(820px, 94vw); }
+.vista-topo { flex-wrap: nowrap; overflow: hidden; }
+.vista-topo > * { flex: none; }
+.vista-topo .dica { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }

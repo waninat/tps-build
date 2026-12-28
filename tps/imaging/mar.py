@@ -2,10 +2,10 @@
 
 Método NMAR (Meyer et al., Med Phys 2010), corte a corte:
 
-1. o metal é o que passa de um limiar de HU;
-2. a imagem é reprojetada (sinograma de feixes paralelos) e o traço do metal é marcado no sinograma;
-3. monta-se uma imagem "prévia" sem artefato — ar, tecido mole e osso em valores chapados, a partir de uma primeira
-   correção por interpolação linear;
+1. o metal é o que passa de um limiar de HU; ele é tirado da imagem (trocado pelo tecido em volta) e volta no fim;
+2. a imagem sem o metal é reprojetada (sinograma de feixes paralelos) e o traço do metal é marcado no sinograma;
+3. monta-se uma imagem "prévia" sem artefato a partir de uma primeira correção por interpolação linear — ar em
+   zero, osso com o valor dele e o resto (tecido mole, gordura, pulmão) bem suavizado;
 4. o sinograma é dividido pelo da prévia (fica quase plano), interpolado através do traço do metal e multiplicado
    de volta — é o que evita os artefatos novos que a interpolação simples cria perto de osso;
 5. só a DIFERENÇA entre o sinograma corrigido e o original é reconstruída (retroprojeção filtrada) e somada à
@@ -75,11 +75,19 @@ def _retroprojetar(q, cos, sen, n):
 
 
 def _filtrar(p: np.ndarray) -> np.ndarray:
-    """Filtro rampa (Ram-Lak com janela de Hann leve) em cada projeção."""
+    """Filtro rampa em cada projeção. O filtro vem do núcleo de Ram-Lak no espaço (h[0] = 1/4, h[ímpar] = −1/(πn)²),
+    não de |f| direto: assim o nível médio é reconstruído certo (com |f| a componente contínua é zerada e a imagem
+    ganha um pedestal, que aqui viraria um desvio de HU no corte inteiro). Janela de Hann leve contra o ruído."""
     nd = p.shape[1]
     tam = int(2 ** np.ceil(np.log2(2 * nd)))
+    h = np.zeros(tam)
+    h[0] = 0.25
+    impares = np.arange(1, tam // 2 + 1, 2)
+    h[1:tam // 2 + 1:2] = -1.0 / (np.pi * impares) ** 2
+    h[-1:tam // 2 - 1:-2] = -1.0 / (np.pi * impares[:len(h[-1:tam // 2 - 1:-2])]) ** 2
+    rampa = np.fft.rfft(h).real
     f = np.fft.rfftfreq(tam)
-    rampa = f * (0.5 + 0.5 * np.cos(np.pi * f / f.max()) * 0.6 + 0.2)      # Hann atenuado: menos ruído, pouca perda
+    rampa = rampa * (0.8 + 0.2 * np.cos(np.pi * f / f.max()))
     P = np.fft.rfft(p, n=tam, axis=1) * rampa[None, :]
     return np.fft.irfft(P, n=tam, axis=1)[:, :nd].astype(np.float32)
 
@@ -115,15 +123,23 @@ def corrigir_corte(hu: np.ndarray, metal: np.ndarray, suavizar_px: float = 1.5) 
     met[oy:oy + ny, ox:ox + nx] = metal
     cos, sen = _angulos(n)
     nd = int(np.ceil(n * np.sqrt(2))) + 2
-    p = _radon(mu, cos, sen, nd)
+    # O metal sai da imagem antes de reprojetar (troca-se pelo tecido em volta) e volta no fim. Assim a diferença
+    # que é reconstruída contém só o artefato, e não o próprio metal — reconstruir a retirada de um objeto tão
+    # denso espalhava ondulações de dezenas de HU pelo corte inteiro.
+    borda = ndimage.binary_dilation(met, iterations=4) & ~ndimage.binary_dilation(met, iterations=1)
+    viz = mu[borda & (mu > 0.5) & (mu < 1.4)]
+    base = mu.copy()
+    base[met] = float(np.median(viz)) if viz.size else 1.0
+    p = _radon(base, cos, sen, nd)
     traco = _radon(ndimage.binary_dilation(met, iterations=1).astype(np.float32), cos, sen, nd) > 0.05
     # 1ª passada: interpolação linear simples, só para montar a prévia
     p_li = _interpolar_traco(p, traco)
-    li = mu + _retroprojetar(_filtrar(p_li - p), cos, sen, n)
-    li[met] = 1.0
+    li = base + _retroprojetar(_filtrar(p_li - p), cos, sen, n)
     li = ndimage.gaussian_filter(li, suavizar_px)
-    previa = np.where(li < 0.5, 0.0, np.where(li < 1.25, 1.0, li)).astype(np.float32)   # ar | tecido | osso
-    previa[met] = 1.0
+    # prévia: ar em zero, osso com o valor dele, e o resto (tecido mole, gordura, pulmão) com o valor bem suavizado
+    # — em vez de um valor só para todo o tecido, que no tórax (pulmão) deixava a prévia longe da imagem
+    mole = ndimage.gaussian_filter(np.clip(li, 0.0, 1.25), 2.5 * suavizar_px)
+    previa = np.where(li < 0.12, 0.0, np.where(li < 1.25, mole, li)).astype(np.float32)
     previa = ndimage.gaussian_filter(previa, 0.7)
     pp = _radon(previa, cos, sen, nd)
     # normaliza, interpola através do traço e desnormaliza
@@ -131,10 +147,13 @@ def corrigir_corte(hu: np.ndarray, metal: np.ndarray, suavizar_px: float = 1.5) 
     norm = np.where(pp > eps, p / np.maximum(pp, eps), 0.0).astype(np.float32)
     norm_i = _interpolar_traco(norm, traco)
     p_cor = np.where(traco, np.where(pp > eps, norm_i * pp, p_li), p).astype(np.float32)
-    cor = mu + _retroprojetar(_filtrar(p_cor - p), cos, sen, n)
-    cor[met] = mu[met]
-    saida = cor[oy:oy + ny, ox:ox + nx] * 1000.0 - 1000.0
-    return np.clip(saida, -1024.0, None).astype(np.float32)
+    # a correção (em HU) é somada à imagem original: onde não há o que corrigir, o voxel fica exatamente como era
+    # (inclusive o ar abaixo de −1000 HU e o preenchimento de fora do campo de reconstrução)
+    delta = _retroprojetar(_filtrar(p_cor - p), cos, sen, n)[oy:oy + ny, ox:ox + nx] * 1000.0
+    orig = hu.astype(np.float32)
+    saida = orig + delta
+    saida[metal] = orig[metal]
+    return np.clip(saida, min(float(orig.min()), -1000.0), None).astype(np.float32)
 
 
 def mascara_do_metal(hu: np.ndarray, limiar_hu: float = 2500.0, minimo_px: int = 4) -> np.ndarray:

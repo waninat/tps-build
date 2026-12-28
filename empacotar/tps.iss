@@ -58,8 +58,13 @@ Name: "{group}\Desinstalar o TPS"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\TPS"; Filename: "{app}\TPS.exe"; IconFilename: "{app}\tps.ico"; Tasks: atalho
 
 [Run]
+; regras do firewall do Windows: a tela do TPS para os outros computadores da rede (só tem efeito se o acesso pela
+; rede for ligado em Ferramentas) e o receptor DICOM (tomógrafo → TPS). Só nas redes privada e de domínio.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""TPS"""; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""TPS"" dir=in action=allow program=""{app}\TPS.exe"" enable=yes profile=private,domain"; Flags: runhidden; StatusMsg: "Liberando o TPS no firewall (redes privada e de domínio)…"
 Filename: "{app}\TPS-cmd.exe"; Parameters: "--casos-teste ""{userdocs}\TPS casos de teste"""; Flags: runhidden runasoriginaluser; StatusMsg: "Gerando casos de teste…"
 Filename: "{app}\TPS.exe"; Description: "Abrir o TPS agora"; Flags: postinstall nowait runasoriginaluser skipifsilent
 
 [UninstallRun]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""TPS"""; Flags: runhidden; RunOnceId: "firewall"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM TPS.exe"; Flags: runhidden waituntilterminated; RunOnceId: "fechar"

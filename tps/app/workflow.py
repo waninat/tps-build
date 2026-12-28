@@ -196,3 +196,122 @@ def lembrar_fusao(pasta_principal, pasta_secundaria) -> None:
         return
     automacao._gravar_caso(cid, fusoes=atual + [{"pasta": sec, "caso": automacao.caso_da_pasta(pasta_secundaria)}],
                            evento=f"fundida com {Path(sec).name}")
+
+
+# ---------------------------------------------------------------- histórico (quem criou, editou, aprovou)
+_ACOES = {
+    "caso_aberto": "abriu a imagem", "caso_recebido_aberto": "abriu a imagem recebida", "caso_fechado": "fechou o caso",
+    "caso_etapa": "mudou a etapa do caso", "caso_enviado": "enviou o caso", "tc_estendida": "estendeu a TC",
+    "artefato_metal_reduzido": "reduziu o artefato de metal", "artefato_metal_desfeito": "desfez a redução de artefato",
+    "estrutura_criada": "criou estrutura", "estrutura_editada": "editou estrutura", "estrutura_removida": "apagou estrutura",
+    "estruturas_aprovadas": "aprovou as estruturas", "estruturas_desaprovadas": "desaprovou as estruturas",
+    "fusao_registro": "registrou a fusão", "densidade_definida": "atribuiu densidade a uma estrutura",
+    "plano_criado": "criou o plano", "plano_de_modelo": "criou o plano de um template", "plano_importado": "importou o plano",
+    "plano_automatico_na_sessao": "gerou o plano automático", "plano_aberto": "abriu o plano", "plano_salvo": "salvou o plano",
+    "plano_copiado": "copiou o plano", "plano_renomeado": "renomeou o plano", "plano_apagado": "apagou o plano",
+    "plano_removido_da_sessao": "tirou o plano da sessão", "plano_aprovado": "aprovou o plano",
+    "plano_desaprovado": "desaprovou o plano", "plano_exportado": "exportou o plano", "plano_enviado": "enviou o plano por DICOM",
+    "campo_salvo": "criou ou alterou campo", "campo_removido": "removeu campo", "campos_ajustados": "ajustou os campos",
+    "laminas_editadas": "editou lâminas", "laminas_desenhadas": "desenhou lâminas", "laminas_ajustadas": "ajustou lâminas a uma estrutura",
+    "vmat_arcos": "montou os arcos de VMAT", "imrt_campos": "montou os campos de IMRT", "dose_calculada": "calculou a dose",
+    "bolus_criado": "criou bolus", "bolus_removido": "removeu bolus", "campo_setup": "criou campo de localização",
+    "campo_setup_removido": "removeu campo de localização", "referencia_definida": "definiu o ponto de referência",
+    "restricoes_conjunto": "escolheu o conjunto de restrições", "restricao_plano": "acrescentou restrição ao plano",
+    "restricao_removida": "removeu restrição", "relatorio_pdf": "gerou o relatório da física",
+    "relatorio_medico_pdf": "gerou o relatório do médico", "checkfilm_pdf": "gerou a folha de check film",
+    "qa_paciente": "gerou o plano de QA", "soma_planos": "somou planos",
+    "contorno_nova": "criou estrutura", "contorno_editar": "editou o contorno", "contorno_interpolar": "interpolou o contorno",
+    "contorno_corpo": "gerou o contorno externo", "contorno_desfazer": "desfez uma edição de contorno",
+    "contorno_operacao": "operou estruturas", "contorno_ia": "rodou o contorno automático",
+    "contorno_suavizar": "suavizou a estrutura",
+}
+_EDITA = {"campo_salvo", "campo_removido", "campos_ajustados", "laminas_editadas", "laminas_desenhadas", "laminas_ajustadas",
+          "vmat_arcos", "imrt_campos", "dose_calculada", "bolus_criado", "bolus_removido", "densidade_definida",
+          "referencia_definida", "plano_renomeado", "estrutura_criada", "estrutura_editada", "estrutura_removida",
+          "tc_estendida", "artefato_metal_reduzido", "artefato_metal_desfeito", "fusao_registro"}
+_DE_PLANO = {k for k in _ACOES if k.startswith(("plano_", "campo", "laminas", "vmat", "imrt", "dose", "bolus", "restric",
+                                                "relatorio", "checkfilm", "qa_", "soma", "referencia", "densidade"))}
+_CRIA_PLANO = {"plano_criado", "plano_de_modelo", "plano_importado", "plano_automatico_na_sessao", "plano_copiado"}
+
+
+def historico(s, registros: list[dict], nomes: dict, plano: str | None = None, pasta: str | None = None,
+              arquivo: str | None = None) -> dict:
+    """Linha do tempo de um plano (rótulo) ou de uma imagem (pasta) do paciente da sessão.
+
+    Fontes: a trilha de auditoria do paciente (cada registro novo já diz a imagem e o plano; nos antigos isso é
+    deduzido pela sequência da sessão), o histórico gravado no plano (aprovação, desaprovação) e os eventos do caso.
+    """
+    from tps.app import automacao
+    alvo_pasta = _res(pasta) if pasta else (_res(s.pasta_ct) if getattr(s, "pasta_ct", None) and not plano else None)
+    if plano and not pasta:
+        pc = pasta_do_plano(arquivo) if arquivo else None
+        alvo_pasta = pc or (_res(s.pasta_ct) if getattr(s, "pasta_ct", None) else None)
+    itens = []
+    estado: dict[str, dict] = {}                      # sessão → {"pasta", "plano"} (para os registros antigos)
+    for r in registros:
+        try:
+            det = json.loads(r.get("detalhe") or "{}")
+        except Exception:  # noqa: BLE001
+            det = {}
+        sid = str(r.get("caso") or "").split("/", 1)[-1]
+        e = estado.setdefault(sid, {"pasta": None, "plano": None})
+        acao = r["acao"]
+        if det.get("_pasta") or det.get("pasta"):
+            e["pasta"] = _res(det.get("_pasta") or det.get("pasta"))
+        if acao == "plano_aberto" and det.get("arquivo"):
+            e["pasta"] = pasta_do_plano(det["arquivo"]) or e["pasta"]
+        rot = det.get("_plano")
+        if not rot:                                   # registro antigo: o plano corrente daquela sessão
+            if acao in ("plano_criado", "plano_de_modelo", "plano_automatico_na_sessao") and det.get("rotulo"):
+                e["plano"] = det["rotulo"]
+            elif acao in ("plano_copiado", "plano_renomeado") and det.get("para"):
+                e["plano"] = det["para"]
+            elif acao in ("plano_aberto", "plano_salvo") and det.get("arquivo"):
+                nome_arq = Path(str(det["arquivo"])).stem
+                e["plano"] = nome_arq.split("_", 1)[1] if "_" in nome_arq else nome_arq
+            rot = e["plano"]
+        else:
+            e["plano"] = rot
+        if alvo_pasta and e["pasta"] and e["pasta"] != alvo_pasta:
+            continue
+        do_plano = acao in _DE_PLANO
+        if plano:
+            if not do_plano or (rot != plano and det.get("de") != plano and det.get("para") != plano):
+                continue
+        elif do_plano:
+            continue
+        if acao.startswith("contorno_"):
+            _EDITA.add(acao)
+        resumo = {k: v for k, v in det.items() if not k.startswith("_") and k not in ("pasta", "arquivo", "senha")
+                  and v not in (None, "", [], {})}
+        itens.append({"quando": r["quando"], "login": r.get("usuario") or "", "usuario": nomes.get(r.get("usuario"), r.get("usuario") or ""),
+                      "acao": acao, "texto": _ACOES.get(acao, acao.replace("_", " ")),
+                      "detalhe": ", ".join(f"{k} {v}" for k, v in list(resumo.items())[:4])})
+    if not plano and alvo_pasta:                      # eventos do caso (automação: recebida, contornada, …)
+        cid = automacao.caso_da_pasta(alvo_pasta)
+        for ev in ((automacao._ler_caso(cid) or {}).get("eventos") or []) if cid else []:
+            itens.append({"quando": ev.get("quando", ""), "login": "", "usuario": "automação", "acao": "evento_do_caso",
+                          "texto": str(ev.get("evento", "")), "detalhe": ""})
+    itens.sort(key=lambda x: x["quando"])
+    # ações repetidas em sequência pela mesma pessoa (cada pincelada é um registro) viram uma linha só, com a conta
+    juntos: list[dict] = []
+    for x in itens:
+        u = juntos[-1] if juntos else None
+        if u and u["acao"] == x["acao"] and u["login"] == x["login"] and x["quando"][:13] == u["quando"][:13] \
+                and x["acao"] not in _CRIA_PLANO:
+            u["vezes"] = u.get("vezes", 1) + 1
+            u["quando"] = x["quando"]
+            u["detalhe"] = f"{u['vezes']} vezes"
+        else:
+            juntos.append(dict(x))
+    itens = juntos
+    cria = _CRIA_PLANO if plano else {"caso_aberto", "caso_recebido_aberto", "evento_do_caso"}
+    aprova = {"plano_aprovado"} if plano else {"estruturas_aprovadas"}
+    primeiro = next((x for x in itens if x["acao"] in cria), itens[0] if itens else None)
+    edicoes = [x for x in itens if x["acao"] in _EDITA or x["acao"] == "plano_salvo"]
+    aprovs = [x for x in itens if x["acao"] in aprova]
+    desfez = [x for x in itens if x["acao"] in ({"plano_desaprovado"} if plano else {"estruturas_desaprovadas"})]
+    aprovado = aprovs[-1] if aprovs and (not desfez or desfez[-1]["quando"] < aprovs[-1]["quando"]) else None
+    return {"de": plano or Path(alvo_pasta or "").name, "tipo": "plano" if plano else "imagem",
+            "criado": primeiro, "ultima_edicao": edicoes[-1] if edicoes else None, "aprovado": aprovado,
+            "itens": itens[::-1][:400], "total": len(itens)}

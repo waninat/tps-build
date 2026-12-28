@@ -173,6 +173,15 @@ class Banco:
             q = "SELECT * FROM auditoria" + (" WHERE caso=?" if caso else "") + " ORDER BY id DESC LIMIT ?"
             return [dict(r) for r in c.execute(q, ((caso, limite) if caso else (limite,)))]
 
+    def auditoria_do_paciente(self, paciente_id: str, limite: int = 5000) -> list[dict]:
+        """Registros de todas as sessões de um paciente (caso = "<id do paciente>/<sessão>"), do mais antigo ao novo."""
+        if not paciente_id:
+            return []
+        with self._con() as c:
+            q = "SELECT * FROM auditoria WHERE caso LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT ?"
+            pad = paciente_id.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
+            return [dict(r) for r in c.execute(q, (pad, limite))][::-1]
+
     def verificar_auditoria(self) -> dict:
         anterior = "0" * 64
         n = 0

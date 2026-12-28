@@ -1,0 +1,113 @@
+# Contorno, restrições por fracionamento, artefato de metal, rede e painéis (rodada de 28/12)
+
+## Contorno (corte axial)
+
+- **Evitar estrutura(s)**: lista "Evitar estrutura(s)" no painel de contorno. O que o pincel ou o polígono desenha
+  não entra nas estruturas marcadas; o que já era da estrutura não muda.
+- **Parar na borda da imagem**: caixa "parar na borda da imagem" + tolerância em HU. Do que o traço cobre, fica só
+  o tecido com HU a até a tolerância do tecido onde o traço começou e ligado a ele (`Sessao._limitar_pela_borda`:
+  imagem levemente suavizada, mediana num disco pequeno em volta do primeiro ponto, componente ligada à semente).
+  Com tolerância pequena o pincel fica justo na borda; com grande, vira o pincel comum.
+- **Ctrl ao desenhar** (pincel ou polígono): fecha os vazios da estrutura no corte — desenhou o contorno de fora,
+  o miolo vem junto. O preenchimento também respeita o que é para evitar.
+- **Teclas com pincel/borracha**: ↑ e ↓ mudam o raio; Delete apaga a estrutura do corte. **Page Up / Page Down**
+  trocam de corte (próximo / anterior) em qualquer situação; sem ferramenta de contorno, ↑ ↓ continuam trocando de
+  corte.
+- **Ctrl+arrastar** no corte (fora do modo de contorno): brilho e contraste, como o botão direito arrastando. O
+  mover (pan) passou para **Shift+arrastar** (e continua no menu da vista).
+- "Nova estrutura" virou **Operações com Estruturas**.
+
+## Densidade atribuída à estrutura (correção)
+
+O valor entrava, mas a linha fechava logo depois e parecia que nada tinha acontecido; sem plano em rascunho o campo
+ficava desabilitado sem dizer por quê. Agora a linha fica aberta, o botão mostra o valor em uso ("ρ 1.2"), Enter
+confirma, aparece o aviso do que foi aplicado (forçar ou preencher) e o campo desabilitado diz o motivo.
+
+## Lâminas selecionadas → ajustar a uma estrutura
+
+Com lâminas selecionadas (Ctrl / Shift), botão direito no BEV › "Ajustar as N lâminas selecionadas a uma
+estrutura…": estrutura, margem, estrutura a proteger (opcional) com a margem dela, e se a proteção pode cortar a
+estrutura ajustada. Só as selecionadas mudam; as outras lâminas e os jaws ficam. A abertura é a do ajuste do campo
+inteiro calculada numa cópia (`Sessao.ajustar_laminas_selecionadas`), e cada lâmina escolhida vai para onde
+estaria ali; o par por onde a estrutura não passa fecha.
+
+## Restrições sugeridas ao criar o plano
+
+`dados/restricoes/conjuntos/*.yaml`: conjuntos por sítio e fracionamento, no mesmo formato do protocolo da clínica,
+com a faixa de dose por fração e de número de frações em que valem. Ao criar o plano (do zero ou de template), se
+algum conjunto combina com o fracionamento, abre a janela com os conjuntos — o que combina com o sítio e o
+fracionamento vem marcado como sugerido — e o escolhido fica no plano (`Plano.protocolo_restricoes`; não entra no
+hash do tratamento). Troca-se depois em Avaliação › Restrições › Conjunto…. A clínica põe os seus em
+`<pasta de dados>/restricoes/conjuntos/` (um arquivo de mesmo nome substitui o de fábrica).
+
+| Conjunto | Fracionamento | Fonte |
+|---|---|---|
+| Mama 40 Gy / 15 fx | 2,6–2,75 Gy × 15–16 | FAST-Forward, braço de controle |
+| Mama 26 Gy / 5 fx | 5,0–5,5 Gy × 5 | FAST-Forward |
+| Próstata 60 Gy / 20 fx | 2,9–3,1 Gy × 19–20 | CHHiP |
+| Próstata SBRT 36,25 Gy / 5 fx | 7,0–7,5 Gy × 5 | PACE-B |
+| (padrão) QUANTEC / ICRU | 1,8–2,0 Gy | já existia; continua valendo quando não se escolhe conjunto |
+
+Conferidos contra tabelas publicadas: FAST-Forward 26 Gy/5 (pulmão ipsilateral V8Gy < 15 %, coração V1,5Gy < 30 % e
+V7Gy < 5 %, alvo V95 % > 95 %, V105 % < 5 %, V107 % < 2 %, máximo < 110 %), CHHiP 60 Gy/20 (reto 24,6/80, 32,4/70,
+40,8/60, 48,6/50, 52,8/30, 57/15, 60/3; bexiga 40,8/50, 48,6/25, 60/5; cabeças femorais 40,8/50; bulbo 40,8/50 e
+48,6/10) e PACE-B (reto V18,1Gy < 50 %, V29Gy < 20 %, V36Gy < 1 cm³; bexiga V18,1Gy < 40 %, V37Gy < 10 cm³; cabeça
+femoral V14,5Gy < 5 %; bulbo V29,5Gy < 50 %; alças V18,1Gy < 5 cm³ e V30Gy < 1 cm³). **Não conferidos em fonte
+primária nesta rodada**: os valores de 40 Gy/15 (são os mesmos percentuais da dose do FAST-Forward: 12 Gy, 2 Gy e
+10 Gy) e o limite de alças do CHHiP (40,8 Gy < 17 cm³, marcado "conferir" no arquivo). São pontos de partida: a
+clínica revisa e aprova os seus.
+
+"Pulmão ipsilateral" (`Lung_Ipsi`) é resolvido pelo lado do alvo: dos dois pulmões, o mais perto do centro do alvo.
+O aviso de "dose por fração fora de 1,8–2,0" só aparece com o protocolo geral; com um conjunto, o aviso é se o
+fracionamento do plano sai da faixa do conjunto.
+
+## Redução de artefato metálico (`tps/imaging/mar.py`)
+
+Ferramentas › Reduzir artefato de metal na TC…. Método NMAR, corte a corte, só nos cortes com metal (HU acima do
+limiar, 2500 por padrão): tira o metal da imagem, reprojeta o corte, marca o traço do metal no sinograma, normaliza
+por uma imagem prévia (ar, osso e o resto suavizado), interpola através do traço, e reconstrói **só a diferença**,
+que é somada em HU à imagem original. O metal volta com o valor original.
+
+- Numa imagem sintética com duas hastes e artefato simulado no sinograma, o erro médio fora do metal caiu de 108
+  para 21 HU (0,9 s por corte de 512²). **Não foi testado em TC real com prótese** (não há uma aqui): mande uma e
+  eu confiro.
+- **Tem custo onde não há artefato.** Num corte real de tórax, sem artefato, com um "metal" pintado ao lado do
+  mediastino (o pior lugar: pulmão de um lado, coração do outro), a correção mexeu em média 11 HU no corpo longe do
+  metal (p95 35 HU) e 60 HU nos 2,5 cm em volta dele — são riscos finos novos, da interpolação. Vale quando as
+  rajadas do metal são piores que isso; não é para rodar por rotina em toda TC com um clipe.
+- É aproximação: não há os dados brutos do tomógrafo, a geometria real é de leque e as correções do fabricante não
+  são conhecidas. Reduz as rajadas; não recupera o que o metal escondeu. A imagem tem que ser conferida.
+- A TC original (DICOM) não muda: os cortes corrigidos ficam em `mar_tps.npz` na pasta do caso, são reaplicados ao
+  abrir, e Ferramentas › Reduzir artefato › Desfazer devolve o original.
+- Só sem plano na sessão e sem planos salvos naquela TC (a dose deles foi calculada na imagem como estava).
+
+## Acesso pela rede
+
+Ferramentas › Acesso pela rede…: liga o servidor do TPS para os outros computadores (grava `rede.yaml` na pasta de
+dados; vale ao reabrir o TPS) e mostra o endereço — `http://<IP deste computador>:8770`. Nos outros computadores é
+só abrir o endereço no Edge ou no Chrome e entrar com usuário e senha. Os dados e os cálculos ficam no computador
+do TPS, que precisa estar ligado com o TPS aberto.
+
+- O instalador cria a regra do firewall do Windows para o `TPS.exe` (redes privada e de domínio) — vale também
+  para o receptor DICOM.
+- A configuração do primeiro usuário e a própria tela de acesso pela rede só funcionam no computador do TPS.
+- A conexão é HTTP sem criptografia, para a rede interna da clínica.
+- Pelo navegador, as pastas são as do computador do TPS e o botão de escolher pasta não existe (digita-se o
+  caminho). **Não testado de outro computador de verdade** nesta rodada — só o servidor aceitando e recusando
+  conforme a origem.
+
+## Histórico no Workflow
+
+Botão direito na imagem ou no plano › Ver histórico…: quem criou e quando, última edição, quem aprovou, e a lista
+das ações (da trilha de auditoria, mais o que está gravado no plano e os eventos do caso). A partir desta versão
+cada registro da auditoria leva a imagem e o plano a que se refere; nos antigos isso é deduzido pela sequência da
+sessão. Ações repetidas em sequência (cada pincelada é um registro) viram uma linha com a contagem.
+
+## Painéis
+
+- **Esconder os painéis laterais** (Exibir, ou F9) agora deixa o centro ocupar a tela toda. Antes as colunas
+  sumiam mas as vistas caíam numa coluna de largura zero.
+- **Fixo / escondido**: caixa "fixo" na linha de abas de cada painel (esquerda, direita, de baixo). Desmarcada, o
+  painel se recolhe na borda — as laterais viram uma tira com os nomes das abas, o de baixo fica só com a linha de
+  abas — e abre por cima das imagens quando o mouse passa, fechando ao sair (espera enquanto se digita num campo
+  ou se escolhe numa lista). Exibir tem "Fixar todos" e "Painéis escondidos na borda". A escolha fica guardada.

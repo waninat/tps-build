@@ -242,3 +242,44 @@ def test_reducao_de_artefato_metalico(cli, tmp_path):
     s2.novo_plano("P", 50, 25, "PTV_fantoma")
     with pytest.raises(Exception, match="antes de criar o plano"):
         s2.reduzir_artefato_metal(2500)
+
+
+def test_acesso_pela_rede_e_historico(cli):
+    from fastapi.testclient import TestClient
+
+    from tps.app import servidor
+    c, caso = cli
+    r = _ok(c.get("/api/rede"))
+    assert r["configurado"] is False and r["servindo_na_rede"] is False and servidor.host_do_servidor() == "127.0.0.1"
+    assert c.post("/api/rede", json={"ativo": True, "porta": 8770, "senha": "errada"}).status_code in (400, 401, 403)
+    r = _ok(c.post("/api/rede", json={"ativo": True, "porta": 8790, "senha": "senha-forte-1"}))
+    assert r["configurado"] and r["porta_configurada"] == 8790 and r["reiniciar"]
+    assert servidor.host_do_servidor() == "0.0.0.0" and servidor.config_rede() == {"ativo": True, "porta": 8790}
+    # de outro computador: entra com login, mas não configura o primeiro usuário nem muda o acesso pela rede
+    fora = TestClient(servidor.app, raise_server_exceptions=False, client=("192.168.0.50", 50000))
+    assert fora.post("/api/configurar", json={"login": "x", "nome": "X", "senha": "senha-forte-9"}).status_code in (401, 403)
+    tok = _ok(fora.post("/api/login", json={"login": "fisico.teste", "senha": "senha-forte-1"}))["token"]
+    fora.headers["X-Token"] = tok
+    assert fora.get("/api/rede").status_code == 200
+    assert fora.post("/api/rede", json={"ativo": False, "senha": "senha-forte-1"}).status_code in (401, 403)
+    _ok(c.post("/api/rede", json={"ativo": False, "porta": 8770, "senha": "senha-forte-1"}))
+    assert servidor.host_do_servidor() == "127.0.0.1" and servidor.host_do_servidor(True) == "0.0.0.0"
+    # histórico: o plano e a imagem, cada um com o que é seu
+    s = _ok(c.post("/api/caso/ct", json={"pasta": str(caso)}))
+    sid = s["id"]
+    _ok(c.post(f"/api/{sid}/maquina", json={"id": "radioserra_precise"}))
+    _ok(c.post(f"/api/{sid}/plano", json={"rotulo": "HIST1", "dose_total": 50, "fracoes": 25, "alvo": "PTV_fantoma"}))
+    _ok(c.post(f"/api/{sid}/campo", json={"gantry": 0, "alvo": "PTV_fantoma", "margem": 8}))
+    _ok(c.post(f"/api/{sid}/plano", json={"rotulo": "HIST2", "dose_total": 50, "fracoes": 25, "alvo": "PTV_fantoma"}))
+    _ok(c.post(f"/api/{sid}/campo", json={"gantry": 90, "alvo": "PTV_fantoma", "margem": 8}))
+    _ok(c.post(f"/api/{sid}/contorno/nova", json={"nome": "NOVA_H", "tipo": "ORGAN"}))
+    h1 = _ok(c.get(f"/api/{sid}/historico", params={"plano": "HIST1"}))
+    assert h1["tipo"] == "plano" and h1["criado"]["acao"] == "plano_criado" and h1["criado"]["usuario"] == "Físico Teste"
+    assert [x["acao"] for x in h1["itens"]] == ["campo_salvo", "plano_criado"] and h1["ultima_edicao"]["acao"] == "campo_salvo"
+    assert h1["aprovado"] is None
+    h2 = _ok(c.get(f"/api/{sid}/historico", params={"plano": "HIST2"}))
+    assert [x["acao"] for x in h2["itens"]] == ["campo_salvo", "plano_criado"]
+    hi = _ok(c.get(f"/api/{sid}/historico", params={"pasta": str(caso)}))
+    acoes = [x["acao"] for x in hi["itens"]]
+    assert hi["tipo"] == "imagem" and "caso_aberto" in acoes and "contorno_nova" in acoes and "plano_criado" not in acoes
+    assert hi["ultima_edicao"]["acao"] == "contorno_nova" and hi["itens"][0]["texto"] == "criou estrutura"

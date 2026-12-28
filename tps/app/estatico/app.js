@@ -2022,6 +2022,15 @@ async function desenharWorkflow() {
   $$("#wf [data-wf-salvo]").forEach(b => b.onclick = () => tentar(async () => abrirCaso(await api("POST", "/api/caso/abrir", { arquivo: b.dataset.wfSalvo }, "Abrindo o plano…"))));
   $$("#wf [data-wf-trocar]").forEach(b => b.onclick = () => { $("#plano-sel").value = b.dataset.wfTrocar; $("#plano-sel").onchange(); });
   $$("#wf [data-pl-origem]").forEach(d => d.addEventListener("contextmenu", (ev) => { ev.preventDefault(); ev.stopPropagation(); menuPlano(ev, d.dataset); }));
+  $$("#wf [data-wf-no]").forEach(d => d.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault(); ev.stopPropagation();
+    const n = A.estudos.flatMap(e => e.imagens).find(x => x.chave === d.dataset.wfNo); if (!n || !n.pasta) return;
+    const b = d.querySelector("button.wf-nome");
+    menuContexto(ev, [
+      { t: "Abrir a imagem", off: n.aberta, f: () => b.click() },
+      { t: "Ver histórico…", f: () => tentar(() => janelaHistorico({ pasta: n.pasta }, `${n.modalidade} ${n.serie || ""}`.trim())) },
+    ]);
+  }));
   $$("#wf [data-wf-apagar]").forEach(b => b.onclick = () => tentar(async () => {
     const v = await modal("Apagar plano salvo", `<p>${esc(b.dataset.rot)}</p><p class="pequeno-txt">O arquivo vai para a lixeira da pasta de dados (recuperável) e sai da lista. Planos aprovados não são apagados.</p>
       <label>Senha<input name="senha" type="password"></label>`, { ok: "Apagar" });
@@ -2292,6 +2301,7 @@ function ligarInterface() {
   abaEsquerda(lerGuardado("tps_aba_e") || "caso");
   abasArrastaveis(".abas-esq", ".aba-e", "tps_ordem_abas_esq"); abasArrastaveis("#sec-caso .abas", ".aba", "tps_ordem_abas_caso");
   abasArrastaveis(".doca-topo", ".doca-aba", "tps_ordem_abas_doca"); abasArrastaveis(".abas-dir", ".aba-d", "tps_ordem_abas_dir");
+  ligarPaineis();
   $(".aba-d[data-abad=iso]").addEventListener("click", desenharPainelIso);
   // menus
   const fechar = () => $$(".menu").forEach(m => m.classList.remove("aberto"));
@@ -2408,14 +2418,20 @@ async function acao(a) {
     case "auditoria": clicar("#b-auditoria"); break;
     case "lay": definirLayout(arg); break;
     case "wash": $("#t-wash").checked = !$("#t-wash").checked; if ($("#t-wash-topo")) $("#t-wash-topo").checked = $("#t-wash").checked; desenharTudo(); break;
-    case "paineis": $("main").classList.toggle("sem-paineis"); break;
+    case "paineis": $("main").classList.toggle("sem-paineis"); setTimeout(desenharTudo, 40); break;
+    case "fixar-todos": for (const k of Object.keys(PAINEIS)) fixarPainel(k, true); break;
+    case "soltar-todos": for (const k of Object.keys(PAINEIS)) fixarPainel(k, false); break;
+    case "rede": await janelaRede(); break;
     case "sobre": await modal("Sobre o TPS", `<p>TPS ${esc(E.info.versao)} — planejamento de radioterapia (3D, IMRT, VMAT; collapsed cone e
       Monte Carlo).</p><p class="avisotxt">Versão em desenvolvimento: não usar para tratar pacientes.</p>
       <p class="pequeno-txt">Pasta de dados: ${esc(E.info.home || "")}</p>`, { cancelar: false }); break;
     case "atalhos": await modal("Atalhos", `<ul class="assist-lista">
       <li><b>F5</b> calcular / otimizar · <b>Ctrl+S</b> salvar</li>
-      <li><b>Roda do mouse</b> ou <b>↑ ↓</b> muda o corte</li>
-      <li><b>Botão direito + arrastar</b> na imagem: ←→ contraste, ↑↓ brilho</li>
+      <li><b>Roda do mouse</b>, <b>↑ ↓</b> ou <b>Page Up / Page Down</b> mudam o corte · <b>Ctrl + roda</b> aproxima</li>
+      <li><b>Ctrl + arrastar</b> (ou botão direito + arrastar) na imagem: ←→ contraste, ↑↓ brilho · <b>Shift + arrastar</b> move a imagem</li>
+      <li><b>Contorno</b> (pincel ou borracha): <b>↑ ↓</b> mudam o raio · <b>Alt</b> apaga · <b>Ctrl</b> preenche o que for desenhado oco · <b>Delete</b> apaga a estrutura do corte</li>
+      <li><b>BEV</b>: <b>Ctrl + clique</b> seleciona lâminas, <b>Shift + clique</b> o bloco; arrastar uma move todas; botão direito ajusta as selecionadas a uma estrutura</li>
+      <li><b>F9</b> esconde/mostra os painéis laterais</li>
       <li><b>Arrastar o título</b> de uma vista sobre outra troca as duas; <b>duplo clique</b> no título maximiza</li>
       <li><b>Divisórias</b> (linhas entre os painéis e as vistas): arraste para mudar o tamanho</li>
       <li><b>Shift + clique</b> no corte com normalização por ponto: usa a cruz como ponto</li></ul>`, { cancelar: false }); break;
@@ -2732,6 +2748,7 @@ function menuPlano(ev, d) {
       const r = await api("POST", `/api/${E.sid}/plano/renomear`, { rotulo: v.rotulo.trim() }, "Renomeando…");
       atualizar(r); preencherPrescricao(r); await listarPlanos(); aviso(`Plano renomeado para ${v.rotulo.trim()}`, true);
     } },
+    { t: "Ver histórico…", f: () => tentar(() => janelaHistorico({ plano: d.plRot, arquivo: d.plArq || "" }, `plano ${d.plRot}`)) },
     { t: "Copiar…", f: async () => {
       const v = await modal(`Copiar o plano ${d.plRot}`, `<label>Nome da cópia<input name="rotulo" maxlength="16" value="${esc((d.plRot + "_2").slice(0, 16))}"></label>
         <label class="linha"><input type="checkbox" name="salvar" checked> já salvar a cópia</label>
@@ -2901,6 +2918,83 @@ function ligarLayout() {
     });
     $$("#centro .vista canvas").forEach(c => ro.observe(c));
   }
+}
+// ---- painéis laterais e de baixo: fixos, ou escondidos na borda (abrem ao passar o mouse e fecham ao sair)
+const PAINEIS = { esq: { el: "#esquerda", abas: ".abas-esq .aba-e", barra: ".abas-esq", nome: "painel da esquerda" },
+  dir: { el: "#direita", abas: ".abas-dir .aba-d", barra: ".abas-dir", nome: "painel da direita" },
+  doca: { el: "#doca", abas: ".doca-topo .doca-aba", barra: ".doca-topo", nome: "painel de baixo" } };
+function fixarPainel(k, fixo) {
+  const P = PAINEIS[k], el = $(P.el);
+  E.fixos = E.fixos || { esq: true, dir: true, doca: true };
+  E.fixos[k] = !!fixo; guardar("tps_paineis_fixos", E.fixos);
+  const cx = el.querySelector("label.fixar input"); if (cx) cx.checked = !!fixo;
+  el.classList.toggle("auto", !fixo); el.classList.remove("aberto");
+  if (k === "doca") { $("#meio").classList.toggle("auto-doca", !fixo); if (!fixo) el.classList.remove("recolhida"); }
+  else $("main").classList.toggle("auto-" + k, !fixo);
+  if (k !== "doca") {                                  // a tira com os nomes das abas
+    let tira = el.querySelector(".tira");
+    if (!tira) { tira = document.createElement("div"); tira.className = "tira"; el.prepend(tira); }
+    tira.innerHTML = $$(P.abas).map((b, i) => `<button data-tira="${i}" class="${b.classList.contains("ativa") ? "ativa" : ""}">${esc(b.textContent.trim())}</button>`).join("");
+    tira.querySelectorAll("button").forEach(b => b.onclick = () => { el.classList.add("aberto"); $$(P.abas)[+b.dataset.tira].click(); });
+  }
+  setTimeout(desenharTudo, 60);
+}
+function ligarPaineis() {
+  E.fixos = Object.assign({ esq: true, dir: true, doca: true }, lerGuardado("tps_paineis_fixos") || {});
+  for (const [k, P] of Object.entries(PAINEIS)) {
+    const el = $(P.el), barra = $(P.barra);
+    const lb = document.createElement("label"); lb.className = "fixar";
+    lb.title = `marcado: o ${P.nome} fica sempre aberto. Desmarcado: ele se esconde na borda e abre quando o mouse passa por cima`;
+    lb.innerHTML = `<input type="checkbox" checked> fixo`;
+    if (k === "doca") barra.insertBefore(lb, $("#doca-min")); else barra.appendChild(lb);
+    lb.querySelector("input").onchange = (ev) => { fixarPainel(k, ev.target.checked); if (!ev.target.checked) el.classList.add("aberto"); };
+    let fecha = null;
+    const abrir = () => { clearTimeout(fecha); if (el.classList.contains("auto") && !el.classList.contains("aberto")) { el.classList.add("aberto"); } };
+    const fechar = () => {
+      if (!el.classList.contains("auto")) return;
+      clearTimeout(fecha);
+      fecha = setTimeout(() => {
+        const f = document.activeElement;                    // lista de um <select> aberta, digitando num campo: espera
+        if (f && el.contains(f) && ["SELECT", "INPUT", "TEXTAREA"].includes(f.tagName) && f.type !== "checkbox" && f.type !== "radio" && f.type !== "range") { fechar(); return; }
+        if (el.matches(":hover")) return;
+        el.classList.remove("aberto");
+      }, 450);
+    };
+    el.addEventListener("mouseenter", abrir); el.addEventListener("mouseleave", fechar);
+    el.addEventListener("click", abrir, true);
+    if (!E.fixos[k]) fixarPainel(k, false);
+  }
+  document.addEventListener("keydown", (ev) => { if (ev.key === "F9") { ev.preventDefault(); $("main").classList.toggle("sem-paineis"); setTimeout(desenharTudo, 40); } });
+}
+// ---- acesso pela rede: o TPS deste computador aberto no navegador dos outros
+async function janelaRede() {
+  const R = await api("GET", "/api/rede");
+  const end = R.enderecos.length ? R.enderecos.map(e => `<code>${esc(e)}</code>`).join(" &nbsp; ") : "(nenhum endereço de rede encontrado neste computador)";
+  const v = await modal("Acesso pela rede", `<p class="pequeno-txt">Com o acesso ligado, os outros computadores da rede abrem o TPS <b>no navegador</b> (Edge ou Chrome), pelo endereço
+      deste computador. Cada pessoa entra com o seu usuário e a sua senha; os dados e os cálculos ficam neste computador, que precisa estar ligado com o TPS aberto.</p>
+    <p>Agora: <b>${R.servindo_na_rede ? "ligado" : "desligado"}</b>${R.reiniciar ? ' <span class="avisotxt">(a mudança vale depois de fechar e abrir o TPS)</span>' : ""}<br>
+      Endereço${R.enderecos.length > 1 ? "s" : ""} para os outros computadores: ${end}<br><span class="pequeno-txt">Computador: ${esc(R.computador)} · porta ${R.porta}</span></p>
+    <label class="check"><input type="checkbox" name="ativo" ${R.configurado ? "checked" : ""}> aceitar outros computadores da rede</label>
+    <div class="linha2"><label title="a porta do endereço; só mude se a 8770 estiver ocupada">Porta<input name="porta" type="number" min="1024" max="65535" value="${R.porta_configurada}"></label>
+      <label>Sua senha (físico ou administrador)<input name="senha" type="password"></label></div>
+    <p class="pequeno-txt">O instalador já libera o TPS no firewall do Windows nas redes privada e de domínio. A conexão é HTTP dentro da rede da clínica, sem
+      criptografia: não exponha este endereço para fora da rede. Pelo navegador, as pastas são as <b>deste</b> computador (o botão de escolher pasta não aparece: digite o caminho).
+      A configuração inicial e esta tela só funcionam aqui, no computador do TPS.</p>`, { ok: "Gravar" });
+  if (!v) return;
+  const r = await api("POST", "/api/rede", { ativo: !!v.ativo, porta: +v.porta || 8770, senha: v.senha });
+  aviso(r.reiniciar ? `Acesso pela rede ${r.configurado ? "ligado" : "desligado"}: feche e abra o TPS para valer.` : "Acesso pela rede: sem mudança.", true);
+}
+async function janelaHistorico(q, titulo) {
+  const H = await api("GET", `/api/${E.sid}/historico?` + Object.entries(q).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&"));
+  const dt = (t) => esc(String(t || "").replace("T", " ").slice(0, 16));
+  const quem = (x, rot) => `<div class="hist-res"><span>${rot}</span><b>${x ? esc(x.usuario || "—") : "—"}</b><span class="pequeno-txt">${x ? dt(x.quando) : ""}</span></div>`;
+  await modal(`Histórico — ${esc(titulo)}`, `<div class="hist-topo">${quem(H.criado, H.tipo === "plano" ? "Criado por" : "Aberto pela 1ª vez por")}
+      ${quem(H.ultima_edicao, "Última edição")}${quem(H.aprovado, H.tipo === "plano" ? "Aprovado por" : "Estruturas aprovadas por")}</div>
+    ${H.itens.length ? `<div class="hist-lista"><table class="tabela"><thead><tr><th>Quando</th><th>Quem</th><th>O quê</th><th></th></tr></thead><tbody>
+      ${H.itens.map(x => `<tr><td>${dt(x.quando)}</td><td>${esc(x.usuario)}</td><td>${esc(x.texto)}</td><td class="pequeno-txt">${esc(x.detalhe)}</td></tr>`).join("")}</tbody></table></div>`
+      : '<p class="pequeno-txt">Nenhum registro na trilha de auditoria para este item.</p>'}
+    <p class="pequeno-txt">${H.total} registro(s) da trilha de auditoria deste computador. Nos registros anteriores a esta versão, o plano de cada ação é deduzido pela sequência da sessão.</p>`,
+    { cancelar: false, ok: "Fechar" });
 }
 function definirLayout(modo) {
   const main = $("main"), centro = $("#centro");

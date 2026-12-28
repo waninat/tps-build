@@ -96,6 +96,14 @@ def usuario(x_token: str | None = Header(default=None), t: str | None = Query(de
 
 def auditar(u: dict, acao: str, s: Sessao | None = None, **det):
     caso = f"{s.paciente.get('id', '')}/{s.id}" if s else None
+    if s is not None:                                  # de que imagem e de que plano é o registro (para o histórico)
+        try:
+            if getattr(s, "pasta_ct", None):
+                det.setdefault("_pasta", str(s.pasta_ct))
+            if getattr(s, "plano", None) is not None:
+                det.setdefault("_plano", s.plano.rotulo)
+        except Exception:  # noqa: BLE001
+            pass
     banco().auditar(u["login"], acao, caso, det)
 
 
@@ -265,9 +273,80 @@ def ia_apontar(d: dict = Body(...), u: dict = Depends(usuario)):
     return r
 
 
+# ---------------------------------------------------------------- acesso pela rede
+SERVINDO = {"host": "127.0.0.1", "porta": 8770}     # como o servidor desta execução está ouvindo
+
+
+def config_rede() -> dict:
+    """{"ativo", "porta"}: se o TPS aceita outros computadores da rede (vale a partir da próxima vez que abrir)."""
+    import yaml
+    c = {"ativo": False, "porta": 8770}
+    try:
+        d = yaml.safe_load((paths.home() / "rede.yaml").read_text(encoding="utf-8")) or {}
+        c["ativo"] = bool(d.get("ativo", False))
+        c["porta"] = int(d.get("porta", 8770))
+    except Exception:  # noqa: BLE001
+        pass
+    return c
+
+
+def host_do_servidor(pela_linha_de_comando: bool = False) -> str:
+    return "0.0.0.0" if pela_linha_de_comando or config_rede()["ativo"] else "127.0.0.1"
+
+
+def enderecos_da_rede() -> list[str]:
+    """Endereços IPv4 deste computador na rede local (sem o 127.0.0.1)."""
+    import socket
+    ips = []
+    try:
+        ips += socket.gethostbyname_ex(socket.gethostname())[2]
+    except OSError:
+        pass
+    try:                                            # o endereço da interface que sai para a rede
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as so:
+            so.connect(("10.255.255.255", 1))
+            ips.append(so.getsockname()[0])
+    except OSError:
+        pass
+    return sorted({i for i in ips if i and not i.startswith("127.")})
+
+
+def _so_deste_computador(req: Request, o_que: str):
+    cli = req.client.host if req.client else ""
+    if cli not in ("127.0.0.1", "::1", "localhost", "testclient", ""):
+        raise ErroAcesso(f"{o_que}: só no próprio computador do TPS (este acesso vem de {cli})")
+
+
+@app.get("/api/rede")
+def rede_ver(u: dict = Depends(usuario)):
+    import socket
+    c = config_rede()
+    aberto = SERVINDO["host"] == "0.0.0.0"
+    return {"configurado": c["ativo"], "porta_configurada": c["porta"], "servindo_na_rede": aberto,
+            "porta": SERVINDO["porta"], "computador": socket.gethostname(),
+            "enderecos": [f"http://{ip}:{SERVINDO['porta']}" for ip in enderecos_da_rede()],
+            "reiniciar": c["ativo"] != aberto}
+
+
+@app.post("/api/rede")
+def rede_mudar(req: Request, d: dict = Body(...), u: dict = Depends(usuario)):
+    """Liga ou desliga o acesso pela rede (pede a senha de um físico/administrador; só no computador do TPS)."""
+    import yaml
+    _so_deste_computador(req, "Mudar o acesso pela rede")
+    banco().assinar(u, d.get("senha", ""), {"admin", "fisico"}, "mudar o acesso pela rede")
+    porta = int(d.get("porta") or 8770)
+    if not 1024 <= porta <= 65535:
+        raise ErroUsuario("Porta entre 1024 e 65535")
+    (paths.home() / "rede.yaml").write_text(yaml.safe_dump({"ativo": bool(d.get("ativo")), "porta": porta}),
+                                            encoding="utf-8")
+    banco().auditar(u["login"], "acesso_rede", None, {"ativo": bool(d.get("ativo")), "porta": porta})
+    return rede_ver(u)
+
+
 @app.post("/api/configurar")
-def configurar(d: dict = Body(...)):
+def configurar(req: Request, d: dict = Body(...)):
     """Primeiro uso: cria o primeiro usuário (físico, com direito de gerenciar usuários)."""
+    _so_deste_computador(req, "A configuração inicial")
     if banco().tem_usuarios():
         raise ErroAcesso("O TPS já tem usuários")
     banco().criar_usuario(d["login"], d["nome"], "fisico", d["senha"])
@@ -899,6 +978,17 @@ def workflow_arvore(sid: str, u: dict = Depends(usuario)):
     return WF.arvore(_s(sid), banco().planos())
 
 
+@app.get("/api/{sid}/historico")
+def historico(sid: str, plano: str = "", pasta: str = "", arquivo: str = "", u: dict = Depends(usuario)):
+    """Histórico de uma imagem (pasta) ou de um plano (rótulo) do paciente aberto: quem criou, editou, aprovou e
+    quando, pela trilha de auditoria e pelo que está gravado no plano e no caso."""
+    from tps.app import workflow as WF
+    s = _s(sid)
+    nomes = {x["login"]: x["nome"] for x in banco().usuarios()}
+    return WF.historico(s, banco().auditoria_do_paciente(str(s.paciente.get("id") or "")), nomes,
+                        plano=plano or None, pasta=pasta or None, arquivo=arquivo or None)
+
+
 @app.get("/api/{sid}/fusao")
 def fusao_estado(sid: str, u: dict = Depends(usuario)):
     from tps.app import fusao as FU
@@ -1507,7 +1597,7 @@ def relatorio(sid: str, u: dict = Depends(usuario)):
 
 def argumentos(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--porta", type=int, default=8770)
+    ap.add_argument("--porta", type=int, default=None)
     ap.add_argument("--rede", action="store_true", help="aceita conexões de outros computadores da rede")
     ap.add_argument("--home", help="pasta de dados do TPS (padrão: ~/TPS ou %%ProgramData%%\\TPS)")
     ap.add_argument("--sem-navegador", action="store_true", help="só o servidor (sem janela nem navegador)")
@@ -1545,9 +1635,12 @@ def main(argv=None):
     import socket
 
     import uvicorn
-    host = "0.0.0.0" if a.rede else "127.0.0.1"
-    porta = escolher_porta(a.porta)
+    host = host_do_servidor(a.rede)
+    porta = escolher_porta(a.porta or config_rede()["porta"])
+    SERVINDO.update(host=host, porta=porta)
     url = f"http://127.0.0.1:{porta}"
+    if host == "0.0.0.0":
+        print("Acesso pela rede ligado: " + ", ".join(f"http://{ip}:{porta}" for ip in enderecos_da_rede()), flush=True)
 
     def abrir_quando_pronto():
         """Só abre o navegador quando o servidor já aceita conexões (a 1ª execução pode demorar)."""

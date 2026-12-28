@@ -155,7 +155,7 @@ def _janela_propria():
     except Exception:  # noqa: BLE001
         return None
     ap = argparse.ArgumentParser(add_help=False)
-    ap.add_argument("--porta", type=int, default=8770)
+    ap.add_argument("--porta", type=int, default=None)
     ap.add_argument("--rede", action="store_true")
     ap.add_argument("--home")
     ap.add_argument("--teste-janela", action="store_true")
@@ -172,8 +172,10 @@ def _janela_propria():
         _carregar(etapa)
         from tps.app import servidor
         etapa("iniciando o servidor…")
-        porta = servidor.escolher_porta(a.porta)
-        return ("0.0.0.0" if a.rede else "127.0.0.1"), porta, f"http://127.0.0.1:{porta}"
+        porta = servidor.escolher_porta(a.porta or servidor.config_rede()["porta"])
+        host = servidor.host_do_servidor(a.rede)
+        servidor.SERVINDO.update(host=host, porta=porta)
+        return host, porta, f"http://127.0.0.1:{porta}"
 
     def iniciar(host, porta):
         from tps.app import servidor
