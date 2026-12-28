@@ -1,0 +1,31 @@
+# Próstata SBRT, 36,25 Gy em 5 frações (7,25 Gy/fração).
+# Limites do ensaio PACE-B. PONTO DE PARTIDA: a clínica deve revisar e aprovar antes de usar.
+nome: Próstata SBRT 36,25 Gy / 5 fx (PACE-B)
+sitio: Pelve
+descricao: Próstata em 5 frações. Reto, bexiga, cabeças femorais, bulbo peniano e alças como no PACE-B.
+fonte: "PACE-B (Brand et al., Lancet Oncol 2019; van As et al., NEJM 2024) — protocolo de planejamento"
+versao: 1
+fracionamento: {dose_fracao_min: 7.0, dose_fracao_max: 7.5, fracoes_min: 5, fracoes_max: 5}
+alvo:
+  - {metrica: V100%, op: ">=", valor: 95.0, unidade: "%", tipo: limite, fonte: "PACE-B (PTV V36,25Gy ≥ 95%)"}
+orgaos:
+  Rectum:
+    - {metrica: V18.1Gy, op: "<=", valor: 50.0, tipo: limite, fonte: PACE-B}
+    - {metrica: V29Gy, op: "<=", valor: 20.0, tipo: limite, fonte: PACE-B}
+    - {metrica: V36Gy_cc, op: "<=", valor: 1.0, tipo: limite, fonte: PACE-B}
+  Bladder:
+    - {metrica: V18.1Gy, op: "<=", valor: 40.0, tipo: limite, fonte: PACE-B}
+    - {metrica: V37Gy_cc, op: "<=", valor: 10.0, tipo: limite, fonte: PACE-B}
+    - {metrica: V37Gy_cc, op: "<=", valor: 5.0, tipo: objetivo, fonte: "PACE-B (ideal)"}
+  Femur_Head_L:
+    - {metrica: V14.5Gy, op: "<=", valor: 5.0, tipo: limite, fonte: PACE-B}
+  Femur_Head_R:
+    - {metrica: V14.5Gy, op: "<=", valor: 5.0, tipo: limite, fonte: PACE-B}
+  PenileBulb:
+    - {metrica: V29.5Gy, op: "<=", valor: 50.0, tipo: objetivo, fonte: PACE-B}
+  Bowel_Small:
+    - {metrica: V18.1Gy_cc, op: "<=", valor: 5.0, tipo: limite, fonte: PACE-B}
+    - {metrica: V30Gy_cc, op: "<=", valor: 1.0, tipo: limite, fonte: PACE-B}
+  Bag_Bowel:
+    - {metrica: V18.1Gy_cc, op: "<=", valor: 5.0, tipo: limite, fonte: PACE-B}
+    - {metrica: V30Gy_cc, op: "<=", valor: 1.0, tipo: limite, fonte: PACE-B}

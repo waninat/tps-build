@@ -1352,6 +1352,53 @@ class Sessao:
             a, b = acomodar_lamina(a, b, self.maquina.colim, par, banco, float(it["pos"]))
         return self.editar_laminas(nome, a, b)
 
+    def ajustar_laminas_selecionadas(self, nome: str, laminas: list, alvo: str, margem_mm: float = 0.0,
+                                     proteger: str | None = None, margem_protecao_mm: float = 0.0,
+                                     prioridade_alvo: bool = False) -> dict:
+        """Ajusta só as lâminas selecionadas à projeção de uma estrutura (com margem), opcionalmente tirando a
+        projeção de outra estrutura (com a margem dela). As outras lâminas e os jaws ficam como estão.
+
+        A abertura é calculada como no ajuste do campo inteiro (mesma projeção e mesmas regras do colimador) numa
+        cópia; depois cada lâmina escolhida vai para a posição que teria ali."""
+        import copy
+
+        from tps.planejamento.ajuste_mlc import acomodar_lamina
+        self._exigir_plano()
+        self.plano._exigir_rascunho()
+        c = self._campo(nome)
+        colim = self.maquina.colim
+        if not laminas:
+            raise ErroUsuario("Nenhuma lâmina selecionada")
+        if alvo not in self.estruturas:
+            raise ErroUsuario(f"Estrutura {alvo} não existe")
+        if proteger and proteger not in self.estruturas:
+            raise ErroUsuario(f"Estrutura {proteger} não existe")
+        if not self.estruturas[alvo].mascara.any():
+            raise ErroUsuario(f"{alvo} está vazia")
+        g = self.grade
+        blind = [(self.estruturas[proteger].mascara, self._margem(float(margem_protecao_mm)))] if proteger else []
+        ref = copy.deepcopy(c)
+        try:
+            ajustar(ref, colim, [(self.estruturas[alvo].mascara, self._margem(float(margem_mm)))], blind,
+                    (g.x, g.y, g.z), OpcoesAjuste("fora", 0.0, segmentos="envelope"),
+                    prioridade_alvo=bool(prioridade_alvo), nome_alvo=alvo)
+        except ValueError as e:
+            raise ErroUsuario(f"{nome}: {e}") from e
+        a, b = list(c.mlc_a), list(c.mlc_b)
+        fora = 0
+        itens = sorted({(int(it.get("par", -1)), str(it.get("banco", ""))) for it in laminas})
+        for par, banco in itens:
+            if banco not in ("a", "b") or not 0 <= par < colim.n_pares:
+                raise ErroUsuario("Lâmina inválida")
+            if ref.mlc_b[par] - ref.mlc_a[par] <= colim.gap_minimo_mm + 0.05:
+                fora += 1                                 # a estrutura não passa por este par: a lâmina fecha
+            a, b = acomodar_lamina(a, b, colim, par, banco, float(ref.mlc_a[par] if banco == "a" else ref.mlc_b[par]))
+        r = self.editar_laminas(nome, a, b)
+        r["ajuste_laminas"] = {"laminas": len(itens), "fechadas": fora, "alvo": alvo, "proteger": proteger or None}
+        self._registrar(f"{nome}: {len(itens)} lâmina(s) ajustada(s) a {alvo} (+{float(margem_mm):g} mm)"
+                        + (f", protegendo {proteger} (+{float(margem_protecao_mm):g} mm)" if proteger else ""))
+        return r
+
     def mover_jaw(self, nome: str, jaw: str, pos_mm: float) -> dict:
         self._exigir_plano()
         self.plano._exigir_rascunho()
@@ -1764,8 +1811,17 @@ class Sessao:
         return e
 
     def editar_contorno(self, nome: str, idx: int, ferramenta: str, pontos=None, raio_mm: float = 5.0,
-                        apagar: bool = False, origem: int | None = None) -> dict:
-        """Edita o contorno no corte axial idx do CT: pincel, poligono, limpar (o corte) ou copiar (de outro corte)."""
+                        apagar: bool = False, origem: int | None = None, evitar: list | None = None,
+                        borda_hu: float | None = None, preencher: bool = False) -> dict:
+        """Edita o contorno no corte axial idx do CT: pincel, poligono, limpar (o corte) ou copiar (de outro corte).
+
+        Ao desenhar (pincel ou polígono, sem apagar):
+        - `evitar`: estruturas em que o desenho não entra (o que já era da estrutura não muda);
+        - `borda_hu`: o desenho para na borda da imagem — só fica o que tem HU a até `borda_hu` do tecido onde o
+          traço começou e está ligado a ele;
+        - `preencher`: fecha os vazios da estrutura no corte (desenhou o contorno de fora, o miolo vem junto)."""
+        from scipy import ndimage
+
         from tps.planejamento import contorno as K
         e = self._editavel(nome)
         cx, cy, cz = self.ct.axes()
@@ -1775,6 +1831,7 @@ class Sessao:
         tol = float(self.ct.spacing[2]) / 2 + 0.01
         atuais = K.poligonos_do_corte(e.contornos, z, tol)
         m = K.mascara_de_poligonos(atuais, cx, cy)
+        antes = m.copy()
         try:
             if ferramenta == "pincel":
                 m = K.pincel(m, cx, cy, pontos or [], float(raio_mm), bool(apagar))
@@ -1790,10 +1847,66 @@ class Sessao:
                 raise ErroUsuario(f"Ferramenta desconhecida: {ferramenta}")
         except ValueError as ex:
             raise ErroUsuario(str(ex)) from ex
+        if ferramenta in ("pincel", "poligono") and not apagar:
+            novo = m & ~antes
+            if borda_hu is not None and float(borda_hu) > 0 and novo.any() and pontos:
+                novo = self._limitar_pela_borda(novo, np.asarray(pontos, float), int(idx), float(borda_hu),
+                                                float(raio_mm) if ferramenta == "pincel" else None)
+            for outro in evitar or []:
+                o = self.estruturas.get(str(outro))
+                if o is None or o.nome == e.nome:
+                    continue
+                novo &= ~K.mascara_de_poligonos(K.poligonos_do_corte(o.contornos, z, tol), cx, cy)
+            m = antes | novo
+            if preencher:
+                cheio = ndimage.binary_fill_holes(m)
+                extra = cheio & ~m
+                for outro in evitar or []:               # o preenchimento também não entra no que é para evitar
+                    o = self.estruturas.get(str(outro))
+                    if o is not None and o.nome != e.nome:
+                        extra &= ~K.mascara_de_poligonos(K.poligonos_do_corte(o.contornos, z, tol), cx, cy)
+                m = m | extra
         self._guardar_desfazer(e)
         e.contornos = [c for c in e.contornos if abs(float(c[0, 2]) - z) > tol] + K.poligonos_de_mascara(m, cx, cy, z)
         self._depois_de_editar(e)
         return {"nome": nome, "corte": int(idx), "volume_cc": round(float(e.mascara.sum()) * self.grade.voxel_cc, 1)}
+
+    def _limitar_pela_borda(self, novo: np.ndarray, pontos: np.ndarray, idx: int, borda_hu: float,
+                            raio_mm: float | None) -> np.ndarray:
+        """Do que o traço cobriu, fica o tecido parecido com o do começo do traço e ligado a ele (a borda da imagem
+        segura o pincel). A referência é a mediana do HU num disco pequeno em volta do primeiro ponto; a imagem é
+        levemente suavizada antes, para o ruído não furar a região."""
+        from scipy import ndimage
+        cx, cy, _ = self.ct.axes()
+        dx, dy = float(cx[1] - cx[0]), float(cy[1] - cy[0])
+        hu = ndimage.gaussian_filter(self.ct.hu[idx].astype(np.float32), 0.8 / max(abs(dx), 1e-3))
+        X, Y = np.meshgrid(cx, cy)
+        r0 = max(1.5, min(3.0, (raio_mm or 6.0) / 3.0))
+        semente = np.zeros_like(novo)
+        ref = None
+        passo = max(1, len(pontos) // 40)
+        for px, py in (pontos[::passo] if raio_mm is not None else pontos[:1]):
+            d = (X - px) ** 2 + (Y - py) ** 2 <= r0 ** 2
+            semente |= d
+            if ref is None and d.any():
+                ref = hu[d]
+        if ref is None or not len(ref):
+            return novo
+        if raio_mm is None:                              # polígono: referência no miolo do desenho
+            miolo = ndimage.binary_erosion(novo, iterations=max(1, int(round(3.0 / abs(dx))))) if novo.sum() > 50 else novo
+            ref = hu[miolo if miolo.any() else novo]
+            semente = miolo if miolo.any() else novo
+        alvo = float(np.median(ref))
+        parecido = (np.abs(hu - alvo) <= borda_hu) & (novo | semente)
+        rot, n = ndimage.label(parecido)
+        if n == 0:
+            return novo & False
+        quais = np.unique(rot[semente & parecido])
+        quais = quais[quais > 0]
+        if not len(quais):
+            return novo & False
+        fica = np.isin(rot, quais) & novo
+        return ndimage.binary_fill_holes(ndimage.binary_closing(fica, iterations=1)) & novo
 
     def interpolar_contorno(self, nome: str) -> dict:
         """Preenche os cortes sem contorno entre cortes contornados (distância com sinal)."""
@@ -3405,10 +3518,75 @@ class Sessao:
         pr = self.plano.prescricao
         try:
             doses = {n: total[e.mascara] for n, e in self.estruturas.items() if e.mascara.any()}
-            return restricoes.avaliar(doses, self.grade.voxel_cc, pr.dose_total_gy, pr.fracoes,
-                                      pr.estrutura_alvo, extras=self.plano.restricoes).json()
+            prot, cid = None, getattr(self.plano, "protocolo_restricoes", None)
+            if cid:
+                try:
+                    prot = restricoes.carregar_conjunto(cid)
+                except ValueError:
+                    prot = None                            # conjunto apagado: volta ao protocolo da clínica
+            r = restricoes.avaliar(doses, self.grade.voxel_cc, pr.dose_total_gy, pr.fracoes, pr.estrutura_alvo,
+                                   protocolo=prot, extras=self.plano.restricoes,
+                                   lados=self._lados_do_alvo(prot) if prot else None).json()
+            r["conjunto"] = cid if prot else None
+            if cid and not prot:
+                r["avisos"].append(f"Conjunto de restrições {cid} não existe mais; usado o protocolo da clínica")
+            return r
         except Exception as e:  # noqa: BLE001
             return {"erro": f"avaliação das restrições falhou: {e}", "resultados": [], "avisos": []}
+
+    def _lados_do_alvo(self, prot: dict) -> dict:
+        """{"Lung_Ipsi": "Lung_L" | "Lung_R", …}: de que lado do alvo fica cada órgão par pedido pelo conjunto (o mais
+        perto do centro do alvo é o ipsilateral)."""
+        from tps.planejamento import restricoes
+        alvo = self.estruturas.get(self.plano.prescricao.estrutura_alvo)
+        if alvo is None or not alvo.mascara.any():
+            return {}
+        g = self.grade
+        cen = lambda m: np.array([g.x[np.nonzero(m)[2]].mean(), g.y[np.nonzero(m)[1]].mean(), g.z[np.nonzero(m)[0]].mean()])  # noqa: E731
+        ca = cen(alvo.mascara)
+        out = {}
+        for chave in prot.get("orgaos", {}):
+            if not chave.endswith(("_Ipsi", "_Contra")):
+                continue
+            base = chave.rsplit("_", 1)[0]
+            dist = {}
+            for n, e in self.estruturas.items():
+                tg = restricoes.nome_tg263(n)
+                if tg in (f"{base}_L", f"{base}_R") and e.mascara.any():
+                    dist[tg] = min(dist.get(tg, 1e9), float(np.linalg.norm(cen(e.mascara) - ca)))
+            if len(dist) == 2:
+                perto = min(dist, key=dist.get)
+                longe = max(dist, key=dist.get)
+                out[chave] = perto if chave.endswith("_Ipsi") else longe
+            elif len(dist) == 1 and chave.endswith("_Ipsi"):
+                out[chave] = next(iter(dist))              # só um lado contornado: é o do tratamento
+        return out
+
+    def conjuntos_de_restricoes(self, sitio: str = "") -> dict:
+        """Conjuntos de restrições para oferecer ao plano, com o que combina com o fracionamento e o sítio."""
+        from tps.planejamento import restricoes
+        self._exigir_plano()
+        pr = self.plano.prescricao
+        texto = " ".join([self.plano.rotulo or "", pr.estrutura_alvo or "", sitio or ""])
+        return {"atual": getattr(self.plano, "protocolo_restricoes", None),
+                "dose_total": pr.dose_total_gy, "fracoes": pr.fracoes,
+                "padrao": restricoes.carregar().get("nome", ""),
+                "conjuntos": restricoes.sugerir(pr.dose_total_gy, pr.fracoes, sitio, texto)}
+
+    def definir_conjunto_de_restricoes(self, cid: str | None) -> dict:
+        """Associa ao plano um conjunto de restrições (ou None: volta ao protocolo da clínica). Não muda o
+        tratamento: é o critério com que o plano é avaliado, e pode ser trocado com o plano aprovado."""
+        from tps.planejamento import restricoes
+        self._exigir_plano()
+        if cid:
+            try:
+                nome = restricoes.carregar_conjunto(str(cid)).get("nome", cid)
+            except ValueError as e:
+                raise ErroUsuario(str(e)) from e
+        self.plano.protocolo_restricoes = str(cid) if cid else None
+        self._registrar("Restrições do plano: " + (f"conjunto “{nome}”" if cid else "protocolo da clínica"))
+        self._reavaliar_restricoes()
+        return self.resumo()
 
     def adicionar_restricao(self, r: dict, na_clinica: bool = False) -> dict:
         """Restrição própria (fica no plano; com na_clinica também entra no protocolo da clínica)."""
@@ -3923,7 +4101,7 @@ class Sessao:
                 d = self.dose_em(pt["xyz"]) if self.dose_atualizada else {}
                 pts.append({**pt, "total_gy": d.get("total_gy"), "pct": d.get("pct"), "campos": d.get("campos", {})})
             out["plano"] = {"rotulo": p.rotulo, "estado": p.estado, "aprovacao": p.aprovacao, "tecnica": p.tecnica,
-                            "pontos": pts, "restricoes": p.restricoes, "bolus": p.bolus, "densidades": p.densidades,
+                            "pontos": pts, "restricoes": p.restricoes, "protocolo_restricoes": getattr(p, "protocolo_restricoes", None), "bolus": p.bolus, "densidades": p.densidades,
                             "prescricao": dataclasses.asdict(p.prescricao), "historico": p.historico,
                             "calculo_dose": p.calculo_dose or {}, "perfil": getattr(p, "perfil", "tps"),
                             "referencia_mm": getattr(p, "referencia_mm", None),

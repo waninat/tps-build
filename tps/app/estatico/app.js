@@ -544,7 +544,10 @@ function ligar() {
   bc.addEventListener("contextmenu", (ev) => {
     ev.preventDefault();
     if (!E.resumo || !E.resumo.ct) return;
+    const Ssel = lamSelDoCampo();
     menuContexto(ev, [
+      ...(Ssel ? [{ t: `Ajustar as ${Ssel.size} lâmina(s) selecionada(s) a uma estrutura…`, off: !bevEditavel(), f: () => tentar(ajustarSelecionadas) },
+        { t: "Limpar a seleção de lâminas", k: "Esc", f: () => lamSelLimpar() }, "-"] : []),
       { t: "Vista 3D (estruturas e campos)", f: () => vista3d() },
       { t: "Linhas dos cortes das 3 vistas", marcado: $("#t-bev-cortes").checked, f: () => { $("#t-bev-cortes").checked = !$("#t-bev-cortes").checked; desenharBev(); } },
       { t: "DRR", marcado: $("#t-drr").checked, f: () => { $("#t-drr").checked = !$("#t-drr").checked; $("#t-drr").onchange(); } },
@@ -556,9 +559,13 @@ function ligar() {
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && E.bevDes.pts.length) { E.bevDes = { pts: [], mouse: null, livre: false }; desenharBev(); }
     if (ev.key === "Escape" && E.lamSel) lamSelLimpar();
+    if (ev.key === "PageUp" || ev.key === "PageDown") {       // Page Up: próximo corte; Page Down: anterior (em qualquer lugar)
+      if (ev.target.tagName === "TEXTAREA" || !$("#modal").classList.contains("oculto")) return;
+      ev.preventDefault(); mudarCorte("axial", ev.key === "PageUp" ? 1 : -1); return;
+    }
     if (ev.target.tagName === "INPUT" || ev.target.tagName === "SELECT" || ev.target.tagName === "TEXTAREA") return;
-    if (ev.key === "ArrowUp" || ev.key === "PageUp") mudarCorte("axial", 1);       // como a roda: para cima, sobe
-    if (ev.key === "ArrowDown" || ev.key === "PageDown") mudarCorte("axial", -1);
+    if (ev.key === "ArrowUp") mudarCorte("axial", 1);       // como a roda: para cima, sobe
+    if (ev.key === "ArrowDown") mudarCorte("axial", -1);
   });
 }
 
@@ -616,6 +623,33 @@ async function abrirCaso(r) {
   abaEsquerda(E.resumo.plano ? "campos" : "plano");
 }
 
+async function janelaRestricoes(aoCriar, sitio) {
+  // Conjunto de restrições do plano (por sítio e fracionamento). Ao criar o plano, só aparece se algum conjunto
+  // combinar com o fracionamento; pelo botão da Avaliação, aparece sempre.
+  if (!E.sid || !E.resumo || !E.resumo.plano) throw new Error("Crie ou abra um plano primeiro");
+  const R = await api("GET", `/api/${E.sid}/restricoes/conjuntos?sitio=${encodeURIComponent(sitio || "")}`);
+  if (aoCriar && !R.conjuntos.some(c => c.combina)) return;
+  const sug = R.conjuntos.find(c => c.sugerido);
+  const marcado = aoCriar ? (sug ? sug.id : "") : (R.atual || "");
+  const dpf = (R.dose_total / Math.max(R.fracoes, 1)).toFixed(2).replace(".", ",");
+  const linha = (id, nome, sub, itens, selo) => `<label class="rc-item"><input type="radio" name="conj" value="${esc(id)}" ${id === marcado ? "checked" : ""}>
+    <span><b>${esc(nome)}</b>${selo || ""}<br><span class="pequeno-txt">${sub}</span>
+    ${itens && itens.length ? `<details><summary class="pequeno-txt">ver os ${itens.length} limites</summary><div class="rc-lim">${itens.map(esc).join("<br>")}</div></details>` : ""}</span></label>`;
+  const v = await modal("Restrições de dose do plano", `<p class="pequeno-txt">Plano de <b>${R.dose_total} Gy em ${R.fracoes} frações</b> (${dpf} Gy/fração).
+      O conjunto escolhido é o critério da tabela de Restrições e dos relatórios; pode ser trocado depois em Avaliação › Restrições › Conjunto.
+      São pontos de partida publicados: a clínica deve revisar e aprovar os seus.</p>
+    <div class="rc-lista">${R.conjuntos.map(c => linha(c.id, c.nome, `${esc(c.sitio)} · ${esc(c.descricao)}<br>Fonte: ${esc(c.fonte)}${c.proprio ? " · da clínica" : ""}`, c.itens,
+      (c.sugerido ? ' <span class="rc-selo ok">sugerido</span>' : c.combina ? ' <span class="rc-selo">mesmo fracionamento</span>' : ' <span class="rc-selo nao">outro fracionamento</span>'))).join("")}
+    ${linha("", R.padrao || "Protocolo da clínica", "Limites gerais de fracionamento convencional (1,8–2,0 Gy/fração), pelos nomes das estruturas.", null, "")}</div>`,
+    { ok: aoCriar ? "Associar ao plano" : "Usar este conjunto" });
+  if (!v) return;
+  const id = (document.querySelector("#modal-corpo input[name=conj]:checked") || {}).value || "";
+  if (id === (R.atual || "")) return;
+  atualizar(await api("POST", `/api/${E.sid}/restricoes/conjunto`, { id: id || null }));
+  const c = R.conjuntos.find(x => x.id === id);
+  aviso(`Restrições do plano: ${c ? c.nome : (R.padrao || "protocolo da clínica")}`, true);
+}
+
 async function criarDeTemplate(mid, rotulo, dose, fx) {
   E.campoSel = null;
   $("#p-rotulo").value = rotulo; $("#p-dose").value = dose; $("#p-fx").value = fx;
@@ -623,6 +657,7 @@ async function criarDeTemplate(mid, rotulo, dose, fx) {
     "Criando o plano do template…");
   atualizar(r); preencherPrescricao(r);
   const mi = r.modelo_aplicado || {}, op = mi.opcoes || {};
+  try { await janelaRestricoes(true, ((E.modelos || []).find(m => m.id === mid) || {}).sitio || ""); } catch (e) { if (e && e.message && e.message !== "cancelado") aviso(e.message); }
   if (mi.tecnica === "VMAT" || mi.tecnica === "IMRT") {       // plano inverso: feixes prontos, objetivos carregados
     $("#o-tecnica").value = mi.tecnica; $("#o-tecnica").onchange();
     if ((mi.objetivos || []).length) { E.objetivos = mi.objetivos; listarObjetivos(); }
@@ -754,6 +789,7 @@ async function criarPlano() {
   }));
   if (E.resumo.isocentro) irPara(E.resumo.isocentro);
   abaEsquerda("campos");
+  try { await janelaRestricoes(true, ""); } catch (e) { if (e && e.message && e.message !== "cancelado") aviso(e.message); }
 }
 
 function atualizar(r) {
@@ -778,7 +814,9 @@ function atualizar(r) {
   $("#c-blind").innerHTML = alvos.map(n => `<option>${n}</option>`).join("");
   { const atual = $("#k-est").value, nomes = r.estruturas.filter(e => e.tipo !== "BOLUS").map(e => e.nome);
     $("#k-est").innerHTML = nomes.map(n => `<option>${n}</option>`).join("");
-    if (nomes.includes(atual)) $("#k-est").value = atual; }
+    if (nomes.includes(atual)) $("#k-est").value = atual;
+    const ev = new Set(Array.from($("#k-evitar").selectedOptions).map(o => o.value));
+    $("#k-evitar").innerHTML = nomes.map(n => `<option${ev.has(n) ? " selected" : ""}>${esc(n)}</option>`).join(""); }
   { const atual = $("#r-est").value; $("#r-est").innerHTML = alvos.map(n => `<option>${n}</option>`).join(""); if (alvos.includes(atual)) $("#r-est").value = atual; }
   $("#b-rest").disabled = !p;
   for (const sel of ["#ne-a", "#ne-b"]) { const atual = $(sel).value; $(sel).innerHTML = alvos.map(n => `<option>${n}</option>`).join(""); if (alvos.includes(atual)) $(sel).value = atual; }
@@ -791,23 +829,30 @@ function atualizar(r) {
   $("#lista-estruturas").innerHTML = r.estruturas.map(e => {
     const d = dens[e.nome], dv = d == null ? "" : (typeof d === "object" ? d.valor : d), dm = d && typeof d === "object" ? d.modo : "forcar";
     const trav = aprovEst.has(e.nome);
-    return `<li><input type="checkbox" data-est="${esc(e.nome)}" ${E.ocultas.has(e.nome) ? "" : "checked"}>
+    return `<li class="${d != null || (E.densAbertas && E.densAbertas.has(e.nome)) ? "dens-aberta" : ""}"><input type="checkbox" data-est="${esc(e.nome)}" ${E.ocultas.has(e.nome) ? "" : "checked"}>
     <span class="cor ${(E.estVisPor || {})[e.nome] ? "com-visual" : ""}" data-vis-est="${esc(e.nome)}" title="nome, cor e visual desta estrutura (contorno ou sólida e transparência, nos cortes e no BEV)" style="background:rgb(${e.cor})"></span><span class="est-nome" data-vis-est="${esc(e.nome)}" title="${esc(e.nome)} — clique para renomear, trocar a cor ou o visual">${esc(e.nome)}</span>${trav ? `<span title="aprovada: desaprove para alterar ou apagar">🔒</span>` : ""}<span class="vol">${e.volume_cc} cc</span>
     <button class="pequeno" data-centro-est="${esc(e.nome)}" title="ir para o centro de ${esc(e.nome)} nas 3 vistas">⌖</button>
     <button class="pequeno" data-info-est="${esc(e.nome)}" title="HU e densidade médias, volume e extensão">ⓘ</button>
     <button class="pequeno rem-est" data-rem-est="${esc(e.nome)}" ${trav ? "disabled" : ""} title="${trav ? "aprovada: desaprove as estruturas para apagar" : "apagar a estrutura " + esc(e.nome)}">🗑</button>
-    <button class="pequeno b-dens ${d != null ? "ativa" : ""}" data-dens-abrir="${esc(e.nome)}" title="densidade atribuída à estrutura${d != null ? " (em uso: " + dv + ")" : " (nenhuma: usa a do CT)"} — clique para mostrar/esconder">ρ</button>
-    <input class="dens ${d != null ? "ativa" : ""}" data-dens="${esc(e.nome)}" title="densidade eletrônica relativa atribuída (vazio = do CT)"
-      placeholder="ρe" value="${dv}" ${rasc ? "" : "disabled"}>
+    <button class="pequeno b-dens ${d != null ? "ativa" : ""}" data-dens-abrir="${esc(e.nome)}" title="densidade atribuída à estrutura${d != null ? " (em uso: " + dv + ")" : " (nenhuma: usa a do CT)"} — clique para mostrar/esconder">ρ${d != null ? " " + dv : ""}</button>
+    <input class="dens ${d != null ? "ativa" : ""}" data-dens="${esc(e.nome)}" title="${rasc ? "densidade eletrônica relativa atribuída, de 0 a 4 (água = 1). Digite e tecle Enter; vazio = volta à do CT" : (p ? "plano aprovado: a densidade não muda" : "crie ou abra um plano para atribuir densidade")}"
+      placeholder="${rasc ? "ρe (Enter)" : (p ? "aprovado" : "sem plano")}" value="${dv}" inputmode="decimal" ${rasc ? "" : "disabled"}>
     <select class="dens-modo" data-dens-modo="${esc(e.nome)}" ${rasc ? "" : "disabled"} title="forçar: toda a estrutura com este valor · preencher: só onde o CT é menos denso (ar, gás), o resto mantém o CT">
       <option value="forcar" ${dm !== "preencher" ? "selected" : ""}>forçar</option><option value="preencher" ${dm === "preencher" ? "selected" : ""}>preencher</option></select></li>`;
   }).join("");
   const enviarDens = (nome) => tentar(async () => {
     const v = $(`[data-dens="${CSS.escape(nome)}"]`).value.trim(), m = $(`[data-dens-modo="${CSS.escape(nome)}"]`).value;
     atualizar(await api("POST", `/api/${E.sid}/densidade`, { estrutura: nome, valor: v || null, modo: m }));
+    aviso(v ? `${nome}: densidade ${v.replace(",", ".")} (${m === "preencher" ? "preencher: só onde o CT é menos denso" : "forçar: a estrutura toda"}). Recalcule a dose.` : `${nome}: densidade de volta à do CT. Recalcule a dose.`, true);
   });
-  $$("[data-dens-abrir]").forEach(b => b.onclick = () => { const li = b.closest("li"); li.classList.toggle("dens-aberta"); if (li.classList.contains("dens-aberta")) li.querySelector("input.dens").focus(); });
-  $$("[data-dens]").forEach(c => c.onchange = () => enviarDens(c.dataset.dens));
+  $$("[data-dens-abrir]").forEach(b => b.onclick = () => {
+    const li = b.closest("li"), n = b.dataset.densAbrir; E.densAbertas = E.densAbertas || new Set();
+    li.classList.toggle("dens-aberta");
+    if (li.classList.contains("dens-aberta")) { E.densAbertas.add(n); const c = li.querySelector("input.dens"); if (!c.disabled) { c.focus(); c.select(); } else aviso(c.title); }
+    else E.densAbertas.delete(n);
+  });
+  $$("[data-dens]").forEach(c => { c.onchange = () => enviarDens(c.dataset.dens);
+    c.onkeydown = (ev) => { if (ev.key === "Enter") { ev.preventDefault(); c.blur(); } }; });
   $$("[data-dens-modo]").forEach(c => c.onchange = () => { if ($(`[data-dens="${CSS.escape(c.dataset.densModo)}"]`).value.trim()) enviarDens(c.dataset.densModo); });
   $$("[data-centro-est]").forEach(b => b.onclick = () => tentar(async () => {
     const i = await api("GET", `/api/${E.sid}/estrutura_info/${encodeURIComponent(b.dataset.centroEst)}`);
@@ -1268,7 +1313,7 @@ function tabelas() {
       `<tr><td>${n}</td><td>${f1(h.Dmean, 2)}</td><td>${f1(h.D95, 2)}</td><td>${f1(h.D2, 2)}</td><td>${f1(h.Dmax, 2)}</td></tr>`).join("");
   }
   const rr = res && res.restricoes;
-  $("#rest-prot").textContent = rr && rr.protocolo ? `(${rr.protocolo})` : "";
+  $("#rest-prot").textContent = rr && rr.protocolo ? `(${rr.protocolo})` : (r.plano && r.plano.protocolo_restricoes ? "(conjunto do plano; calcule a dose para avaliar)" : "");
   $("#rest-avisos").textContent = rr ? [...(rr.avisos || []), ...(rr.erro ? [rr.erro] : [])].join(" ") : "";
   $("#tab-rest tbody").innerHTML = !rr ? "" : (rr.resultados || []).map(q => {
     const cls = q.ok ? "ok" : (q.tipo === "limite" ? "falha" : "avisotxt");
@@ -1653,7 +1698,7 @@ function desenharBev() {
   g.fillText(`${c.nome} · G${c.gantry.toFixed(0)} C${c.colimador.toFixed(0)} M${c.mesa.toFixed(0)} · ${c.mu != null ? c.mu.toFixed(1) + " UM" : "UM —"}` +
     (F.peso ? ` · segmento ${E.bevSeg}/${B.segmentos.length} (${(F.peso * 100).toFixed(0)}%)` : ""), 8, 14);
   g.fillText("A ←   → B", 8, h - 8);
-  { const S = lamSelDoCampo(); if (S) { g.fillStyle = "#8fd0ff"; g.fillText(`${S.size} selecionada(s): arraste uma para mover todas`, 90, h - 8); g.fillStyle = "#cfd8e3"; } }
+  { const S = lamSelDoCampo(); if (S) { g.fillStyle = "#8fd0ff"; g.fillText(`${S.size} selecionada(s): arraste uma para mover todas · botão direito: ajustar a uma estrutura`, 90, h - 8); g.fillStyle = "#cfd8e3"; } }
   const D = E.bevDes;
   if (D.pts.length) {
     g.strokeStyle = "#ffd84d"; g.fillStyle = "rgba(255,216,77,.12)"; g.lineWidth = 1.5; g.setLineDash([4, 3]);
@@ -1690,6 +1735,31 @@ function moverGrupo(a0, b0, itens, delta) {
     pior = Math.max(pior, Math.abs((banco === "a" ? a[par] : b[par]) - alvo));
   }
   return [a, b, pior];
+}
+async function ajustarSelecionadas() {
+  // só as lâminas selecionadas vão para a projeção da estrutura (com margem), tirando ou não outra estrutura
+  const S = lamSelDoCampo(); if (!S) throw new Error("Selecione lâminas com Ctrl+clique ou Shift+clique");
+  const c = E.bev.campo, nomes = E.resumo.estruturas.filter(e => e.tipo !== "BOLUS").map(e => e.nome);
+  const alvoPad = (E.resumo.plano && E.resumo.plano.prescricao && E.resumo.plano.prescricao.estrutura_alvo) || c.alvo_conformado || nomes[0];
+  const ult = lerGuardado("tps_ajuste_sel") || {};
+  const op = (sel, vazio) => (vazio ? `<option value="">${vazio}</option>` : "") + nomes.map(n => `<option${n === sel ? " selected" : ""}>${esc(n)}</option>`).join("");
+  const v = await modal(`Ajustar ${S.size} lâmina(s) selecionada(s) — ${esc(c.nome)}`, `
+    <p class="pequeno-txt">Só as lâminas selecionadas mudam; as outras e os jaws ficam como estão. Cada uma vai para a borda da projeção da
+      estrutura naquele par (o par em que a estrutura não passa fecha).</p>
+    <div class="linha2"><label>Ajustar a<select name="alvo">${op(ult.alvo && nomes.includes(ult.alvo) ? ult.alvo : alvoPad)}</select></label>
+      <label>Margem (mm)<input name="margem" type="number" min="0" max="50" step="0.5" value="${ult.margem != null ? ult.margem : 0}"></label></div>
+    <div class="linha2"><label>Proteger (opcional)<select name="proteger">${op(ult.proteger && nomes.includes(ult.proteger) ? ult.proteger : "", "— nenhuma —")}</select></label>
+      <label>Margem da proteção (mm)<input name="margem_protecao" type="number" min="0" max="50" step="0.5" value="${ult.margem_protecao != null ? ult.margem_protecao : 0}"></label></div>
+    <label class="check"><input type="checkbox" name="prioridade_alvo" ${ult.prioridade_alvo ? "checked" : ""}> a proteção não corta a estrutura ajustada (só o que sobra em volta dela)</label>`, { ok: "Ajustar" });
+  if (!v) return;
+  if (v.proteger && v.proteger === v.alvo) throw new Error("A estrutura protegida é a mesma do ajuste");
+  guardar("tps_ajuste_sel", { alvo: v.alvo, margem: +v.margem || 0, proteger: v.proteger, margem_protecao: +v.margem_protecao || 0, prioridade_alvo: !!v.prioridade_alvo });
+  const laminas = [...S].map(k => ({ banco: k[0], par: +k.slice(1) }));
+  const r = await api("POST", `/api/${E.sid}/campo/${encodeURIComponent(c.nome)}/lamina`, { laminas, ajustar_a: v.alvo, margem: +v.margem || 0,
+    proteger: v.proteger || null, margem_protecao: +v.margem_protecao || 0, prioridade_alvo: !!v.prioridade_alvo }, "Ajustando as lâminas…");
+  atualizar(r); await carregarBev(c.nome);
+  const a = r.ajuste_laminas || {};
+  aviso(`${a.laminas} lâmina(s) ajustada(s) a ${a.alvo}${a.proteger ? ", protegendo " + a.proteger : ""}${a.fechadas ? ` · ${a.fechadas} fechada(s): a estrutura não passa por esses pares` : ""}`, true);
 }
 function bevEditavel() { return E.bev && E.bevSeg === 0 && E.resumo.plano && E.resumo.plano.estado === "RASCUNHO"; }
 function motivoLimite(banco, pos) {
@@ -2030,17 +2100,20 @@ function mmAxial(ev) {
   return T.mm(ev.clientX - r.left, ev.clientY - r.top).map(v => Math.round(v * 10) / 10);
 }
 async function enviarContorno(corpo) {
-  const r = await api("POST", `/api/${E.sid}/contorno/editar`, { nome: $("#k-est").value, idx: E.idx.axial, ...corpo });
+  const desenha = (corpo.ferramenta === "pincel" || corpo.ferramenta === "poligono") && !corpo.apagar;
+  const extra = desenha ? { evitar: Array.from($("#k-evitar").selectedOptions).map(o => o.value).filter(n => n !== $("#k-est").value),
+    borda_hu: $("#k-borda").checked ? +$("#k-borda-hu").value : null } : {};
+  const r = await api("POST", `/api/${E.sid}/contorno/editar`, { nome: $("#k-est").value, idx: E.idx.axial, ...extra, ...corpo });
   atualizar(r);
 }
 function iniciarContorno() {
   const cv = $("#v-axial canvas");
   $("#k-raio").oninput = () => { $("#k-raio-t").textContent = $("#k-raio").value; desenharCorte("axial"); };
   cv.addEventListener("mousedown", (ev) => {
-    if (!contornoAtivo() || ev.button !== 0 || ev.ctrlKey || E.modoVista) return;
+    if (!contornoAtivo() || ev.button !== 0 || ev.shiftKey || E.modoVista) return;      // Shift+arrastar move a imagem
     E.k.alt = ev.altKey;
     const f = ferramentaK();
-    if (f === "pincel" || f === "borracha") { E.k.traco = [mmAxial(ev)]; E.k.tracoApaga = f === "borracha"; ev.preventDefault(); }
+    if (f === "pincel" || f === "borracha") { E.k.traco = [mmAxial(ev)]; E.k.tracoApaga = f === "borracha"; E.k.tracoEnche = ev.ctrlKey || ev.metaKey; ev.preventDefault(); }
   });
   const alt = (ev) => {             // Alt segurado: o pincel vira borracha (e o polígono, polígono de apagar)
     if (ev.key !== "Alt" || !contornoAtivo()) return;
@@ -2053,14 +2126,15 @@ function iniciarContorno() {
   cv.addEventListener("mousemove", (ev) => {
     if (!contornoAtivo()) { if (E.k.mouse) { E.k.mouse = null; desenharCorte("axial"); } return; }
     E.k.mouse = mmAxial(ev); E.k.alt = ev.altKey;
-    if (E.k.traco) E.k.traco.push(E.k.mouse);
+    if (E.k.traco) { E.k.traco.push(E.k.mouse); if (ev.ctrlKey || ev.metaKey) E.k.tracoEnche = true; }
     desenharCorte("axial");
   });
   cv.addEventListener("mouseleave", () => { E.k.mouse = null; desenharCorte("axial"); });
   window.addEventListener("mouseup", () => {
     if (!E.k.traco) return;
     const pts = E.k.traco; E.k.traco = null;
-    tentar(() => enviarContorno({ ferramenta: "pincel", pontos: pts, raio_mm: +$("#k-raio").value, apagar: !!E.k.tracoApaga }));
+    tentar(() => enviarContorno({ ferramenta: "pincel", pontos: pts, raio_mm: +$("#k-raio").value, apagar: !!E.k.tracoApaga,
+      preencher: !!E.k.tracoEnche && !E.k.tracoApaga }));
   });
   cv.addEventListener("click", (ev) => {
     if (!contornoAtivo() || !ferramentaK().startsWith("poligono")) return;
@@ -2070,10 +2144,26 @@ function iniciarContorno() {
     if (!contornoAtivo() || !ferramentaK().startsWith("poligono")) return;
     ev.preventDefault(); E.k.alt = ev.altKey;
     const pts = E.k.poli.slice(); E.k.poli = [];
-    if (pts.length >= 3) tentar(() => enviarContorno({ ferramenta: "poligono", pontos: pts, apagar: ferramentaK() === "poligono-" }));
+    if (pts.length >= 3) tentar(() => enviarContorno({ ferramenta: "poligono", pontos: pts, apagar: ferramentaK() === "poligono-",
+      preencher: (ev.ctrlKey || ev.metaKey) && ferramentaK() !== "poligono-" }));
     desenharCorte("axial");
   });
   window.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && E.k.poli.length) { E.k.poli = []; desenharCorte("axial"); } });
+  $("#k-borda-hu").oninput = () => { $("#k-borda-t").textContent = $("#k-borda-hu").value; };
+  // com pincel ou borracha: ↑ ↓ mudam o raio e Delete apaga a estrutura do corte
+  window.addEventListener("keydown", (ev) => {
+    if (!contornoAtivo() || !$("#modal").classList.contains("oculto")) return;
+    if (["INPUT", "SELECT", "TEXTAREA"].includes(ev.target.tagName) && !(ev.target.type === "radio" || ev.target.type === "checkbox" || ev.target.type === "range")) return;
+    const f = document.querySelector("input[name=k-f]:checked").value;
+    if (f !== "pincel" && f !== "borracha") return;
+    if (ev.key === "ArrowUp" || ev.key === "ArrowDown") {
+      ev.preventDefault(); ev.stopImmediatePropagation();
+      const c = $("#k-raio"); c.value = Math.max(+c.min, Math.min(+c.max, +c.value + (ev.key === "ArrowUp" ? 1 : -1))); c.oninput();
+    } else if (ev.key === "Delete") {
+      ev.preventDefault(); ev.stopImmediatePropagation();
+      tentar(() => enviarContorno({ ferramenta: "limpar" }));
+    }
+  }, true);
   $("#b-k-nova").onclick = () => tentar(async () => {
     const nome = $("#k-nova").value.trim();
     const r = await api("POST", `/api/${E.sid}/contorno/nova`, { nome, tipo: nome.toUpperCase().startsWith("PTV") ? "PTV" : "ORGAN" });
@@ -2088,6 +2178,7 @@ function iniciarContorno() {
   });
   $("#b-k-desf").onclick = () => tentar(async () => atualizar(await api("POST", `/api/${E.sid}/contorno/desfazer`, {})));
   $("#b-k-corpo").onclick = () => tentar(() => janelaBody("BODY"));
+  $("#b-rest-conj").onclick = () => tentar(() => janelaRestricoes(false, ""));
 }
 function desenharContornoPreview(g, T) {
   if (!contornoAtivo()) return;
@@ -3447,7 +3538,7 @@ function menuVista(v, ev) {
     { t: `Restaurar zoom (${Math.round(Z.z * 100)}%)`, f: () => zoomZero(v) },
     { t: "Restaurar todas as vistas", f: () => zoomZero() },
     { t: "Centralizar aqui", f: () => centralizarEm(v, hv) },
-    { t: "Mover (pan)", k: "Ctrl+arrastar", marcado: E.modoVista === "pan", f: () => modoVista("pan") },
+    { t: "Mover (pan)", k: "Shift+arrastar", marcado: E.modoVista === "pan", f: () => modoVista("pan") },
     { t: max ? "Restaurar layout" : "Maximizar esta vista", k: "duplo clique no título", f: () => maximizarVista(v) },
     "-",
     { t: "Cruz aqui (3 vistas)", f: () => { irPara(xyz); doseCruz(); } },
@@ -3480,7 +3571,17 @@ function ligarVisualizador() {
     const cv = $(`#v-${v} canvas`);
     cv.addEventListener("mousedown", (ev) => {
       if (ev.button !== 0 || !E.resumo || !E.resumo.ct) return;
-      const pan = ev.ctrlKey || ev.metaKey || E.modoVista === "pan", reg = !pan && E.modoVista === "regua";
+      const pan = ev.shiftKey || E.modoVista === "pan", reg = !pan && E.modoVista === "regua";
+      if (!pan && !reg && (ev.ctrlKey || ev.metaKey) && !(v === "axial" && contornoAtivo())) {
+        // Ctrl+arrastar: brilho e contraste (horizontal = janela, vertical = nível), como o botão direito
+        ev.preventDefault(); ev.stopImmediatePropagation();
+        const ini = { x: ev.clientX, y: ev.clientY, j: E.wl.janela, n: E.wl.nivel };
+        const mover = (e) => aplicarWL(Math.max(1, ini.j + (e.clientX - ini.x) * 4), ini.n + (e.clientY - ini.y) * 2);
+        const soltar = (e) => { window.removeEventListener("mousemove", mover); window.removeEventListener("mouseup", soltar);
+          if (Math.hypot(e.clientX - ini.x, e.clientY - ini.y) > 3) E.semClique = true; };
+        window.addEventListener("mousemove", mover); window.addEventListener("mouseup", soltar);
+        return;
+      }
       const L = !pan && !reg && !(v === "axial" && contornoAtivo()) ? linhaRefPerto(v, ev) : null;
       if (L) {                                  // arrastar a linha: o outro corte acompanha
         ev.preventDefault(); ev.stopImmediatePropagation();

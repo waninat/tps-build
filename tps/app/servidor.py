@@ -770,6 +770,13 @@ def mover_lamina(sid: str, nome: str, d: dict = Body(...), u: dict = Depends(usu
     with TRAVA(sid):
         if d.get("jaw"):
             s.mover_jaw(nome, str(d["jaw"]), float(d["pos"]))
+        elif d.get("laminas") and d.get("ajustar_a"):     # as selecionadas, ajustadas à projeção de uma estrutura
+            r = s.ajustar_laminas_selecionadas(nome, list(d["laminas"]), str(d["ajustar_a"]),
+                                               float(d.get("margem", 0) or 0), d.get("proteger") or None,
+                                               float(d.get("margem_protecao", 0) or 0),
+                                               bool(d.get("prioridade_alvo", False)))
+            auditar(u, "laminas_ajustadas", s, campo=nome, alvo=d.get("ajustar_a"))
+            return {**s.resumo(), "ajuste_laminas": r.get("ajuste_laminas")}
         elif d.get("laminas"):                            # várias lâminas selecionadas, movidas juntas
             s.mover_laminas(nome, list(d["laminas"]))
         else:
@@ -1113,7 +1120,10 @@ def contorno(sid: str, acao: str, d: dict = Body(...), u: dict = Depends(usuario
             r = s.nova_estrutura(d.get("nome", ""), d.get("tipo", "ORGAN"), d.get("cor"))
         elif acao == "editar":
             r = s.editar_contorno(d.get("nome", ""), int(d.get("idx", -1)), d.get("ferramenta", ""), d.get("pontos"),
-                                  float(d.get("raio_mm", 5.0)), bool(d.get("apagar", False)), d.get("origem"))
+                                  float(d.get("raio_mm", 5.0)), bool(d.get("apagar", False)), d.get("origem"),
+                                  evitar=list(d.get("evitar") or []),
+                                  borda_hu=float(d["borda_hu"]) if d.get("borda_hu") else None,
+                                  preencher=bool(d.get("preencher", False)))
         elif acao == "interpolar":
             r = s.interpolar_contorno(d.get("nome", ""))
         elif acao == "corpo":
@@ -1276,6 +1286,21 @@ def restricao_remover(sid: str, indice: int, u: dict = Depends(usuario)):
     s = _s(sid)
     r = s.remover_restricao(indice)
     auditar(u, "restricao_removida", s, indice=indice)
+    return r
+
+
+@app.get("/api/{sid}/restricoes/conjuntos")
+def restricoes_conjuntos(sid: str, sitio: str = "", u: dict = Depends(usuario)):
+    """Conjuntos de restrições (por sítio e fracionamento) para associar ao plano; os que combinam vêm primeiro."""
+    return _s(sid).conjuntos_de_restricoes(sitio)
+
+
+@app.post("/api/{sid}/restricoes/conjunto")
+def restricoes_conjunto(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
+    s = _s(sid)
+    with TRAVA(sid):
+        r = s.definir_conjunto_de_restricoes(d.get("id") or None)
+    auditar(u, "restricoes_conjunto", s, conjunto=d.get("id") or "clinica")
     return r
 
 

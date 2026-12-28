@@ -1,0 +1,34 @@
+# Próstata hipofracionada moderada, 60 Gy em 20 frações (3 Gy/fração).
+# Limites usados no ensaio CHHiP (os do braço de 74 Gy, na mesma proporção da dose).
+# PONTO DE PARTIDA: a clínica deve revisar e aprovar antes de usar.
+nome: Próstata 60 Gy / 20 fx (CHHiP)
+sitio: Pelve
+descricao: Próstata em 20 frações. Reto, bexiga, cabeças femorais e bulbo peniano como no CHHiP.
+fonte: "CHHiP (Dearnaley et al., Lancet Oncol 2016); tabela em Wilkins et al., IJROBP 2020"
+versao: 1
+fracionamento: {dose_fracao_min: 2.9, dose_fracao_max: 3.1, fracoes_min: 19, fracoes_max: 20}
+alvo:
+  - {metrica: V95%, op: ">=", valor: 95.0, unidade: "%", tipo: limite, fonte: "ICRU 50/62"}
+  - {metrica: D2%, op: "<=", valor: 107.0, unidade: "% da prescrição", tipo: limite, fonte: "ICRU 50/62/83"}
+orgaos:
+  Rectum:
+    - {metrica: V24.6Gy, op: "<=", valor: 80.0, tipo: limite, fonte: CHHiP}
+    - {metrica: V32.4Gy, op: "<=", valor: 70.0, tipo: limite, fonte: CHHiP}
+    - {metrica: V40.8Gy, op: "<=", valor: 60.0, tipo: limite, fonte: CHHiP}
+    - {metrica: V48.6Gy, op: "<=", valor: 50.0, tipo: limite, fonte: CHHiP}
+    - {metrica: V52.8Gy, op: "<=", valor: 30.0, tipo: limite, fonte: CHHiP}
+    - {metrica: V57Gy, op: "<=", valor: 15.0, tipo: limite, fonte: CHHiP}
+    - {metrica: V60Gy, op: "<=", valor: 3.0, tipo: limite, fonte: CHHiP}
+  Bladder:
+    - {metrica: V40.8Gy, op: "<=", valor: 50.0, tipo: limite, fonte: CHHiP}
+    - {metrica: V48.6Gy, op: "<=", valor: 25.0, tipo: limite, fonte: CHHiP}
+    - {metrica: V60Gy, op: "<=", valor: 5.0, tipo: limite, fonte: CHHiP}
+  Femur_Head_L:
+    - {metrica: V40.8Gy, op: "<=", valor: 50.0, tipo: limite, fonte: CHHiP}
+  Femur_Head_R:
+    - {metrica: V40.8Gy, op: "<=", valor: 50.0, tipo: limite, fonte: CHHiP}
+  PenileBulb:
+    - {metrica: V40.8Gy, op: "<=", valor: 50.0, tipo: objetivo, fonte: CHHiP}
+    - {metrica: V48.6Gy, op: "<=", valor: 10.0, tipo: objetivo, fonte: CHHiP}
+  Bowel_Small:
+    - {metrica: V40.8Gy_cc, op: "<=", valor: 17.0, tipo: objetivo, fonte: "CHHiP (alças, 50 Gy do braço de 74 Gy na proporção) — conferir"}

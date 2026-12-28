@@ -1,0 +1,21 @@
+# Mama hipofracionada moderada, 40 Gy em 15 frações (2,67 Gy/fração).
+# Limites do braço de controle do ensaio FAST-Forward (os mesmos percentuais da dose usados nos braços de 5
+# frações: pulmão ipsilateral V30% < 15%, coração V25% < 5% e V5% < 30%).
+# PONTO DE PARTIDA: a clínica deve revisar e aprovar antes de usar.
+nome: Mama 40 Gy / 15 fx (FAST-Forward, braço de controle)
+sitio: Mama
+descricao: Mama ou plastrão em 15 frações. Pulmão do lado tratado e coração em percentuais da dose.
+fonte: "FAST-Forward (Brunt et al., Lancet 2020) — pacote de planejamento"
+versao: 1
+fracionamento: {dose_fracao_min: 2.6, dose_fracao_max: 2.75, fracoes_min: 15, fracoes_max: 16}
+alvo:
+  - {metrica: V95%, op: ">=", valor: 95.0, unidade: "%", tipo: limite, fonte: "FAST-Forward"}
+  - {metrica: V105%, op: "<=", valor: 5.0, unidade: "%", tipo: objetivo, fonte: "FAST-Forward"}
+  - {metrica: V107%, op: "<=", valor: 2.0, unidade: "%", tipo: limite, fonte: "FAST-Forward"}
+  - {metrica: Dmax, op: "<=", valor: 110.0, unidade: "% da prescrição", tipo: limite, fonte: "FAST-Forward (máximo global; aqui medido no alvo)"}
+orgaos:
+  Lung_Ipsi:
+    - {metrica: V12Gy, op: "<=", valor: 15.0, tipo: limite, fonte: "FAST-Forward (V30% da dose)"}
+  Heart:
+    - {metrica: V2Gy, op: "<=", valor: 30.0, tipo: limite, fonte: "FAST-Forward (V5% da dose)"}
+    - {metrica: V10Gy, op: "<=", valor: 5.0, tipo: limite, fonte: "FAST-Forward (V25% da dose)"}

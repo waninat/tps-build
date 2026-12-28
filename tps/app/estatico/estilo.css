@@ -492,7 +492,7 @@ label.est-todas input { width: auto; margin: 0; flex: none; }
 #lista-estruturas .est-nome { font-size: 12.5px; }
 #lista-estruturas input.dens, #lista-estruturas select.dens-modo { display: none; }
 #lista-estruturas li.dens-aberta input.dens, #lista-estruturas li.dens-aberta select.dens-modo { display: inline-block; }
-#lista-estruturas li.dens-aberta input.dens { margin-left: 34px; width: 64px; }
+#lista-estruturas li.dens-aberta input.dens { margin-left: 34px; width: 86px; }
 #lista-estruturas li.dens-aberta select.dens-modo { width: 7.5em; font-size: 11px; }
 #lista-estruturas .b-dens { opacity: .55; font-style: italic; }
 #lista-estruturas .b-dens.ativa { opacity: 1; color: var(--aviso); border-color: var(--aviso); }
@@ -534,3 +534,12 @@ svg.wf-ligas { position: absolute; left: 0; top: 0; pointer-events: none; overfl
 svg.wf-ligas path { fill: none; stroke: #4dd0e1; stroke-width: 1.4; }
 .wf-leg { margin-top: 6px; }
 details.wf-est > summary::before, details.wf-est[open] > summary::before { content: none; }
+
+/* ---- conjuntos de restrições do plano */
+.rc-lista { display: flex; flex-direction: column; gap: 6px; max-height: 52vh; overflow: auto; }
+label.rc-item { display: flex; flex-direction: row; gap: 8px; align-items: flex-start; padding: 7px 8px; border: 1px solid var(--borda); border-radius: 6px; cursor: pointer; color: var(--texto); }
+label.rc-item:has(input:checked) { border-color: var(--acento, #4a9eff); background: rgba(74,158,255,.08); }
+label.rc-item input { width: auto; margin-top: 3px; flex: none; }
+.rc-selo { font-size: 10.5px; padding: 1px 6px; border-radius: 9px; background: #37474f; margin-left: 6px; }
+.rc-selo.ok { background: #2e7d5b; color: #fff; } .rc-selo.nao { background: #5d4037; }
+.rc-lim { font-size: 11.5px; line-height: 1.5; padding: 4px 0 0 2px; font-variant-numeric: tabular-nums; }

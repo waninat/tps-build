@@ -100,6 +100,85 @@ def _todos_tg263():
     return s
 
 
+CONJUNTOS = PADRAO.parent / "conjuntos"
+
+
+def _pasta_conjuntos_clinica() -> Path:
+    return paths.home() / "restricoes" / "conjuntos"
+
+
+def conjuntos() -> list[dict]:
+    """Conjuntos de restrições por sítio e fracionamento: os de fábrica (dados/restricoes/conjuntos) e os da
+    clínica (<pasta de dados>/restricoes/conjuntos, mesmo formato; um arquivo de mesmo nome substitui o de fábrica).
+    Cada item: id, nome, sitio, descricao, fonte, fracionamento, itens (lista legível), proprio."""
+    achados: dict[str, tuple] = {}
+    for pasta, proprio in ((CONJUNTOS, False), (_pasta_conjuntos_clinica(), True)):
+        if not pasta.is_dir():
+            continue
+        for f in sorted(pasta.glob("*.yaml")):
+            try:
+                d = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(d, dict) and d.get("nome") and (d.get("orgaos") or d.get("alvo")):
+                achados[f.stem] = (d, proprio)
+    out = []
+    for cid, (d, proprio) in sorted(achados.items(), key=lambda kv: (str(kv[1][0].get("sitio", "")), kv[0])):
+        itens = [f"alvo: {c['metrica']} {c['op']} {c['valor']:g}" for c in d.get("alvo") or []]
+        for org, lista in (d.get("orgaos") or {}).items():
+            itens += [f"{org}: {c['metrica'].replace('_cc', ' (cm³)')} {c['op']} {c['valor']:g}"
+                      + (" (objetivo)" if c.get("tipo") == "objetivo" else "") for c in lista]
+        out.append({"id": cid, "nome": d["nome"], "sitio": str(d.get("sitio", "")), "descricao": str(d.get("descricao", "")),
+                    "fonte": str(d.get("fonte", "")), "fracionamento": d.get("fracionamento") or None, "itens": itens,
+                    "proprio": proprio})
+    return out
+
+
+def carregar_conjunto(cid: str) -> dict:
+    for pasta in (_pasta_conjuntos_clinica(), CONJUNTOS):
+        f = pasta / f"{cid}.yaml"
+        if re.fullmatch(r"[A-Za-z0-9_.\-]+", str(cid) or "") and f.is_file():
+            d = yaml.safe_load(f.read_text(encoding="utf-8"))
+            d["_arquivo"], d["_id"] = str(f), cid
+            return d
+    raise ValueError(f"Conjunto de restrições {cid!r} não existe")
+
+
+def _cabe(fr: dict | None, dose_total: float, fracoes: int) -> bool:
+    if not fr or not fracoes:
+        return False
+    dpf = float(dose_total) / max(int(fracoes), 1)
+    return (float(fr.get("dose_fracao_min", 0)) - 1e-6 <= dpf <= float(fr.get("dose_fracao_max", 1e9)) + 1e-6
+            and int(fr.get("fracoes_min", 0)) <= int(fracoes) <= int(fr.get("fracoes_max", 10 ** 6)))
+
+
+def _sitio_do_nome(texto: str) -> str:
+    """Sítio provável pelo nome do alvo/plano/template (só para ordenar as sugestões)."""
+    n = _norm(texto or "")
+    for sitio, chaves in (("Mama", ("MAMA", "BREAST", "PLASTR", "FSC")), ("Pelve", ("PROST", "PELV", "RETO", "COLO", "BEXIGA", "GINEC")),
+                          ("Tórax", ("PULM", "LUNG", "ESOF", "TORAX", "MEDIAST")), ("SNC", ("ENCEF", "CEREB", "BRAIN", "SNC", "CRANIO")),
+                          ("Cabeça e pescoço", ("CABECA", "PESCOCO", "LARING", "FARING", "ORO", "HN"))):
+        if any(c in n for c in chaves):
+            return sitio
+    return ""
+
+
+def sugerir(dose_total: float, fracoes: int, sitio: str = "", texto: str = "") -> list[dict]:
+    """Os conjuntos, com `combina` (fracionamento do plano dentro da faixa do conjunto) e `do_sitio`; os que
+    combinam nas duas coisas vêm primeiro e o primeiro deles leva `sugerido`."""
+    sit = _norm(sitio or "") or _norm(_sitio_do_nome(texto))
+    lista = []
+    for c in conjuntos():
+        c = dict(c, combina=_cabe(c["fracionamento"], dose_total, fracoes),
+                 do_sitio=bool(sit) and _norm(c["sitio"]) == sit)
+        lista.append(c)
+    lista.sort(key=lambda c: (not (c["combina"] and c["do_sitio"]), not c["combina"], not c["do_sitio"], c["nome"]))
+    if lista and lista[0]["combina"] and (lista[0]["do_sitio"] or not sit):
+        unico = sum(1 for c in lista if c["combina"] and (c["do_sitio"] or not sit)) == 1
+        lista[0]["sugerido"] = bool(lista[0]["do_sitio"] or unico)
+    return lista
+
+
 def carregar(arquivo: Path | None = None) -> dict:
     if arquivo is None:
         clin = paths.home() / "restricoes" / "clinica.yaml"
@@ -217,18 +296,26 @@ def salvar_na_clinica(r: dict) -> Path:
 
 
 def avaliar(doses: dict, voxel_cc: float, prescricao_gy: float, fracoes: int, alvo: str | None,
-            protocolo: dict | None = None, extras: list | None = None) -> Avaliacao:
+            protocolo: dict | None = None, extras: list | None = None, lados: dict | None = None) -> Avaliacao:
     """doses: {nome da estrutura: doses dos voxels (Gy, total do plano)}. extras: restrições próprias do plano."""
     prot = protocolo or carregar()
     av = Avaliacao(protocolo=prot.get("nome", ""))
     dpf = prescricao_gy / max(fracoes, 1)
-    if not 1.7 <= dpf <= 2.2:
+    fr = prot.get("fracionamento")
+    if fr:
+        if not _cabe(fr, prescricao_gy, fracoes):
+            av.avisos.append(f"O conjunto “{prot.get('nome', '')}” foi feito para outro fracionamento "
+                             f"({fr.get('dose_fracao_min')}–{fr.get('dose_fracao_max')} Gy/fração, "
+                             f"{fr.get('fracoes_min')}–{fr.get('fracoes_max')} frações); o plano tem {dpf:.2f} Gy × "
+                             f"{fracoes}. Troque o conjunto de restrições do plano.")
+    elif not 1.7 <= dpf <= 2.2:
         av.avisos.append(f"Dose por fração {dpf:.2f} Gy: os limites QUANTEC valem para 1,8–2,0 Gy/fração. "
-                         "Converta para EQD2 ou use um protocolo próprio para hipofracionamento.")
+                         "Converta para EQD2 ou use um conjunto de restrições próprio do fracionamento "
+                         "(Avaliação › Restrições › conjunto do plano).")
     if alvo and alvo in doses:
         for c in prot.get("alvo", []):
             v = metrica(doses[alvo], voxel_cc, c["metrica"], prescricao_gy)
-            if c["metrica"].startswith("D") and c["metrica"].endswith("%"):
+            if c["metrica"].startswith("D") and (c["metrica"].endswith("%") or "prescri" in str(c.get("unidade", ""))):
                 v = v / prescricao_gy * 100
             av.resultados.append(_res(alvo, "alvo", c, v))
     por_tg = {}
@@ -239,15 +326,29 @@ def avaliar(doses: dict, voxel_cc: float, prescricao_gy: float, fracoes: int, al
     for bil, (e, d) in (("Lungs", ("Lung_L", "Lung_R")), ("Kidneys", ("Kidney_L", "Kidney_R"))):
         if bil not in por_tg and e in por_tg and d in por_tg:
             por_tg[bil] = por_tg[e] + por_tg[d]
+    # órgão do lado do alvo / do lado oposto (ex.: pulmão ipsilateral na mama): quem chama diz qual é qual
+    orgaos = dict(prot.get("orgaos", {}))
+    for chave in [k for k in orgaos if k.endswith(("_Ipsi", "_Contra"))]:
+        real = (lados or {}).get(chave)
+        base = chave.rsplit("_", 1)[0]
+        if real and real in por_tg:
+            rotulo = "ipsilateral" if chave.endswith("_Ipsi") else "contralateral"
+            orgaos.setdefault(real, [])
+            orgaos[real] = list(orgaos[real]) + [dict(c, _obs=rotulo) for c in orgaos[chave]]
+        elif f"{base}_L" in por_tg or f"{base}_R" in por_tg:
+            av.avisos.append(f"{chave}: não foi possível saber o lado do alvo; limite não avaliado")
+        del orgaos[chave]
     for tg, lista in sorted(por_tg.items()):
-        for c in prot.get("orgaos", {}).get(tg, []):
+        for c in orgaos.get(tg, []):
             dd = np.concatenate([np.asarray(doses[n]) for n in lista])
             v = metrica(dd, voxel_cc, c["metrica"], prescricao_gy)
             r = _res(" + ".join(lista), tg, c, v)
             if tg in ("Lungs", "Kidneys") and len(lista) > 1:
                 r.obs = "soma de esquerdo + direito"
-            if tg == "Lungs":
+            if tg == "Lungs" and not fr:
                 r.obs = (r.obs + "; " if r.obs else "") + "QUANTEC: pulmões menos GTV"
+            if c.get("_obs"):
+                r.obs = (r.obs + "; " if r.obs else "") + c["_obs"]
             av.resultados.append(r)
     for k, c in enumerate(extras or []):
         if c["estrutura"] not in doses:

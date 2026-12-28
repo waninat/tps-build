@@ -123,6 +123,7 @@ class Plano:
     bolus: list = field(default_factory=list)               # [{"nome", "espessura_mm", "campos"}]
     pontos: list = field(default_factory=list)              # [{"nome", "xyz"}] pontos de referência
     restricoes: list = field(default_factory=list)          # restrições próprias do plano (além do protocolo)
+    protocolo_restricoes: str | None = None                 # conjunto de restrições do plano (None = o da clínica)
     objetivos_imrt: list = field(default_factory=list)      # objetivos da otimização inversa (não entram no hash)
     # algoritmo da dose final: {"algoritmo": "CCC" | "MC", "incerteza_pct", "dose_na_agua"} (vazio = CCC)
     calculo_dose: dict = field(default_factory=dict)
@@ -155,6 +156,7 @@ class Plano:
         for k in ("estado", "aprovacao", "historico", "pontos"):
             d.pop(k)
         d.pop("restricoes", None)                # avaliação, não tratamento
+        d.pop("protocolo_restricoes", None)
         d.pop("objetivos_imrt", None)
         d.pop("perfil", None)                    # vocabulário/exportação, não tratamento
         if not d.get("referencia_mm"):

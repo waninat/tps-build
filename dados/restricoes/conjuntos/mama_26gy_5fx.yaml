@@ -1,0 +1,19 @@
+# Mama ultra-hipofracionada, 26 Gy em 5 frações (5,2 Gy/fração) em uma semana.
+# Limites do ensaio FAST-Forward. PONTO DE PARTIDA: a clínica deve revisar e aprovar antes de usar.
+nome: Mama 26 Gy / 5 fx (FAST-Forward)
+sitio: Mama
+descricao: Mama ou plastrão em 5 frações. Pulmão do lado tratado V8Gy < 15%; coração V1,5Gy < 30% e V7Gy < 5%.
+fonte: "FAST-Forward (Brunt et al., Lancet 2020) — pacote de planejamento"
+versao: 1
+fracionamento: {dose_fracao_min: 5.0, dose_fracao_max: 5.5, fracoes_min: 5, fracoes_max: 5}
+alvo:
+  - {metrica: V95%, op: ">=", valor: 95.0, unidade: "%", tipo: limite, fonte: "FAST-Forward"}
+  - {metrica: V105%, op: "<=", valor: 5.0, unidade: "%", tipo: objetivo, fonte: "FAST-Forward"}
+  - {metrica: V107%, op: "<=", valor: 2.0, unidade: "%", tipo: limite, fonte: "FAST-Forward"}
+  - {metrica: Dmax, op: "<=", valor: 110.0, unidade: "% da prescrição", tipo: limite, fonte: "FAST-Forward (máximo global; aqui medido no alvo)"}
+orgaos:
+  Lung_Ipsi:
+    - {metrica: V8Gy, op: "<=", valor: 15.0, tipo: limite, fonte: "FAST-Forward"}
+  Heart:
+    - {metrica: V1.5Gy, op: "<=", valor: 30.0, tipo: limite, fonte: "FAST-Forward"}
+    - {metrica: V7Gy, op: "<=", valor: 5.0, tipo: limite, fonte: "FAST-Forward"}

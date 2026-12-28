@@ -117,7 +117,7 @@
   <button id="b-regua" class="pequeno" title="régua: clique e arraste num corte (Esc apaga)">📏</button>
   <button id="b-hu" class="pequeno" title="cursor de HU: mostra HU, densidade e dose do ponto sob o mouse">HU</button>
   <button id="b-ir-iso" class="pequeno" title="ir para o isocentro nas 3 vistas">⌖ iso</button>
-  <button id="b-zoom-0" class="pequeno" title="restaurar zoom e pan das vistas (Ctrl+roda = zoom, Ctrl+arrastar = pan, botão direito = menu)">⤢</button>
+  <button id="b-zoom-0" class="pequeno" title="restaurar zoom e pan das vistas (Ctrl+roda = zoom, Shift+arrastar = mover, Ctrl+arrastar ou botão direito arrastando = brilho e contraste, botão direito = menu)">⤢</button>
   <label class="check ferr-l" title="dose em cores (mínimo/máximo em % ou Gy no ⚙)"><input type="checkbox" id="t-wash-topo"> colorwash</label>
   <button id="b-iso-cfg" class="pequeno" title="curvas relativas e absolutas (Gy), referência e colorwash">⚙</button>
   <span class="linha-inline ferr-gy" title="acrescenta uma isodose em dose absoluta (Gy, dose total)"><input id="iso-gy-rapido" type="number" step="0.5" min="0.1" placeholder="Gy"><button id="b-iso-gy-rapido" class="pequeno">+ Gy</button></span>
@@ -580,8 +580,15 @@
       <label class="check"><input type="radio" name="k-f" value="poligono"> polígono</label>
       <label class="check"><input type="radio" name="k-f" value="poligono-"> polígono (apagar)</label>
     </div>
-    <div class="pequeno-txt">Segure <b>Alt</b> para apagar: o pincel vira borracha e o polígono, polígono de apagar.</div>
+    <div class="pequeno-txt">Segure <b>Alt</b> para apagar (o pincel vira borracha e o polígono, polígono de apagar) e <b>Ctrl</b> para
+      preencher: o que for desenhado oco fica cheio. <b>↑ ↓</b> mudam o raio do pincel; <b>Delete</b> apaga a estrutura deste corte;
+      <b>Page Up / Page Down</b> trocam de corte.</div>
     <label>Raio do pincel <span id="k-raio-t">5</span> mm<input type="range" id="k-raio" min="1" max="30" value="5"></label>
+    <div class="linha2">
+      <label title="o desenho não entra nestas estruturas (Ctrl+clique para marcar mais de uma; clique de novo para desmarcar)">Evitar estrutura(s)<select id="k-evitar" multiple size="3"></select></label>
+      <div><label class="check" title="o pincel e o polígono param na borda da imagem: só fica o tecido parecido com o do ponto onde o traço começou"><input type="checkbox" id="k-borda"> parar na borda da imagem</label>
+        <label title="quanto o HU pode diferir do tecido onde o traço começou. Menor = mais justo na borda">tolerância <span id="k-borda-t">60</span> HU<input type="range" id="k-borda-hu" min="15" max="300" step="5" value="60"></label></div>
+    </div>
     <div class="botoes">
       <button id="b-k-ant" class="pequeno" title="copia o contorno do corte anterior para este">copiar ↑</button>
       <button id="b-k-seg" class="pequeno" title="copia o contorno do corte seguinte para este">copiar ↓</button>
@@ -631,7 +638,7 @@
     <div class="linha2"><label>Estruturas da secundária<select id="fu-est" multiple size="4"></select></label>
       <button id="b-fu-prop" class="pequeno" title="leva as estruturas da TC secundária para a principal (sufixo _def)">Propagar para a TC do plano</button></div>
   </details>
-  <details class="sub" id="sec-nova-est"><summary>Nova estrutura</summary>
+  <details class="sub" id="sec-nova-est"><summary>Operações com Estruturas</summary>
     <button id="b-combinar-est" class="primario" style="width:100%;margin:4px 0 8px" title="soma, subtrai e intercepta várias estruturas de uma vez, cada uma com a sua margem">Combinar estruturas (várias de uma vez)…</button>
     <div class="linha2">
       <label>Operação<select id="ne-op">
@@ -694,7 +701,8 @@
   <h3>Índices do plano</h3>
   <table id="tab-indices" class="tab-indices"></table>
   <table id="tab-estat"><thead><tr><th>Estrutura</th><th>Dméd</th><th>D95</th><th>D2</th><th>Dmax</th></tr></thead><tbody></tbody></table>
-  <h3>Restrições <span id="rest-prot" class="pequeno-txt"></span></h3>
+  <h3>Restrições <span id="rest-prot" class="pequeno-txt"></span>
+    <button id="b-rest-conj" class="pequeno" title="escolhe o conjunto de restrições com que este plano é avaliado (por sítio e fracionamento)">Conjunto…</button></h3>
   <div id="rest-avisos" class="pequeno-txt avisotxt"></div>
   <table id="tab-rest"><thead><tr><th>Estrutura</th><th>Métrica</th><th>Limite</th><th>Valor</th><th></th></tr></thead><tbody></tbody></table>
   <details class="sub" id="sec-rest-nova"><summary>+ Restrição própria</summary>
