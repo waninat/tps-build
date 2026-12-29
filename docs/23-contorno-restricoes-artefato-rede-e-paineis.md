@@ -167,3 +167,26 @@ quando não há clarão; com 6 mm de alcance do clarão em vez de 5 o custo subi
 
 O que continua: faixas fracas no coração nos cortes 72–73 e, colada no metal, a imagem é estimativa (lisa),
 não medida. A casca fina de metal em volume parcial fica mais fina.
+
+### Terceira rodada (rajadas e regiões pretas que ainda sobravam nos cortes 71–73)
+
+Retorno: os três cortes continuavam com rajadas e regiões pretas. Testado e descartado, por não mudar nada
+visível: o dobro de ângulos na reprojeção, pontas da interpolação suavizadas, prévia do pulmão mais nítida a cada
+passada, tecido mole da prévia com o valor medido (este piorou).
+
+O que resolveu, as duas coisas em `tps/imaging/mar.py`:
+
+- **A correção é aplicada 3 vezes em cadeia** (`repeticoes=3`). A reprojeção é feita a partir da imagem, e uns
+  3 % do artefato reprojetado caem fora do traço do metal; é isso que voltava como rajada fina e mancha escura
+  colada no metal. Num corte simulado (anatomia do corte 75, metal do corte 72, erro com ruído só no traço) o
+  erro médio fora do metal foi 41 HU sem correção, 23 com uma vez, 16 com duas, 13 com três, 11 com quatro.
+  Ficou em 3: com 4 ou 5 aparece um disco liso em volta do metal.
+- **Na prévia, vão escuro estreito perto do metal vira tecido**: o que parece ar/pulmão a até 4 cm do metal mas
+  cabe num fechamento de 12 mm de raio entre tecido mole é faixa do artefato. Antes a prévia guardava o buraco.
+
+Medido no caso real (mesma conta): abaixo de −200 HU 1,7 % → 0,5 %; acima de 250 HU 1,1 % → 1,0 %.
+PTV MAMA D 1,039 ± 0,189; coração 1,049 ± 0,033.
+
+Custos: o tempo triplica (12 cortes: 18 s → 63 s em 2 núcleos). No fantoma sintético sem ruído o erro médio
+subiu de 23 para 25 HU. Continuam faixas fracas no coração nos cortes 72–73 e, no 73, um leque um pouco mais
+claro acima da porta.

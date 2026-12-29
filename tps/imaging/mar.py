@@ -113,8 +113,28 @@ def _interpolar_traco(p: np.ndarray, traco: np.ndarray) -> np.ndarray:
 
 
 def corrigir_corte(hu: np.ndarray, metal: np.ndarray, px_mm: float = 1.0, traco_mm: float = 4.0,
-                   passadas: int = 2, clarao_mm: float = 5.0) -> np.ndarray:
-    """NMAR num corte [ny, nx] (HU). `metal`: máscara do metal no corte. Devolve o corte corrigido (HU, float32).
+                   passadas: int = 2, clarao_mm: float = 5.0, repeticoes: int = 3) -> np.ndarray:
+    """NMAR num corte [ny, nx] (HU), aplicado `repeticoes` vezes em cadeia (o resultado de uma vez é a entrada da
+    seguinte). `metal`: máscara do metal no corte. Devolve o corte corrigido (HU, float32).
+
+    Por que repetir: a correção é feita reprojetando a IMAGEM, e o artefato reprojetado não fica todo dentro do
+    traço do metal — uns 3 % vazam para fora (filtro, interpolação, número de ângulos) e voltam como rajadas finas
+    e manchas escuras coladas no metal. Cada repetição tira a maior parte do que sobrou: num corte simulado com
+    ruído no traço o erro médio foi 23 → 16 → 13 HU em 1, 2 e 3 vezes; no caso real foi o que limpou os cortes em
+    que a porta aparece inteira. Com mais de 3 o ganho é pequeno e começa a aparecer um disco liso em volta do
+    metal.
+    """
+    saida = hu.astype(np.float32)
+    if not metal.any():
+        return saida
+    for _ in range(max(1, int(repeticoes))):
+        saida = _corrigir_uma_vez(saida, metal, px_mm, traco_mm, passadas, clarao_mm)
+    return saida
+
+
+def _corrigir_uma_vez(hu: np.ndarray, metal: np.ndarray, px_mm: float = 1.0, traco_mm: float = 4.0,
+                      passadas: int = 2, clarao_mm: float = 5.0) -> np.ndarray:
+    """Uma aplicação do NMAR num corte.
 
     Ajustado num caso real (porta metálica de expansor de mama, TC de 0,98 mm): o que mais pesou foi a largura do
     traço — com o traço só do tamanho do metal sobravam riscos claros atravessando o coração; com 4 mm de folga
@@ -165,6 +185,9 @@ def corrigir_corte(hu: np.ndarray, metal: np.ndarray, px_mm: float = 1.0, traco_
     p_li = _interpolar_traco(p, traco)
     fonte = base + _retroprojetar(_filtrar(p_li - p), cos, sen, n)
     p_cor = p_li
+    rf = max(2, int(round(12.0 / px)))
+    disco = np.hypot(*np.mgrid[-rf:rf + 1, -rf:rf + 1]) <= rf
+    perto = ndimage.distance_transform_edt(~met) <= 40.0 / px
     eps = 20.0                                          # raio com pouco caminho na prévia: não dá para normalizar
     for _ in range(max(1, int(passadas))):
         # prévia sem risco: ar = 0, tecido mole = 1 (chapado), pulmão bem suavizado, osso com o valor dele
@@ -172,6 +195,12 @@ def corrigir_corte(hu: np.ndarray, metal: np.ndarray, px_mm: float = 1.0, traco_
         s2 = ndimage.median_filter(s, size=5)
         pulmao = ndimage.gaussian_filter(np.clip(fonte, 0.0, 1.0), 6.0 / px)
         previa = np.where(s2 < 0.15, 0.0, np.where(s2 < 0.80, pulmao, 1.0)).astype(np.float32)
+        # Perto do metal, o que parece ar ou pulmão mas está num vão estreito (até 24 mm) entre tecido mole é
+        # faixa escura do artefato, não anatomia: na prévia vira tecido. Sem isso a prévia guardava o buraco e a
+        # correção o devolvia. O pulmão de verdade é largo demais para fechar.
+        mole = s2 >= 0.80
+        fech = ndimage.binary_closing(np.pad(mole, rf + 2), structure=disco)[rf + 2:-(rf + 2), rf + 2:-(rf + 2)]
+        previa[fech & perto & ~mole] = 1.0
         osso = (s2 > 1.22) & ~nao_osso
         previa[osso] = s[osso]
         previa = ndimage.gaussian_filter(previa, 0.8)
