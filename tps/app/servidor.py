@@ -1521,6 +1521,12 @@ def restricoes(sid: str, u: dict = Depends(usuario)):
     return _s(sid).restricoes_json()
 
 
+@app.post("/api/{sid}/dose/consulta")
+def dose_consulta(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
+    """Quanto de cada estrutura recebe uma dose, ou que dose chega a um volume (lista de consultas)."""
+    return _s(sid).consultar_dose(d.get("itens") or [])
+
+
 @app.get("/api/{sid}/dvh")
 def dvh(sid: str, u: dict = Depends(usuario)):
     return _s(sid).dvh_json()

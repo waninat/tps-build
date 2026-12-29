@@ -591,3 +591,11 @@ aside.auto.aberto { position: absolute; top: 0; bottom: 0; z-index: 45; box-shad
 .vista-topo { flex-wrap: nowrap; overflow: hidden; }
 .vista-topo > * { flex: none; }
 .vista-topo .dica { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+
+/* consulta de dose (aba Avaliação) */
+#tab-cons { width: 100%; margin: 4px 0; }
+#tab-cons td button { padding: 0 5px; font-size: 11px; }
+#tab-cons td:first-child { width: 100%; }
+#tab-cons .cons-res { font-size: 13px; padding: 1px 0 3px 10px; }
+#tab-cons .cons-res b { color: #e8edf3; }
+#sec-isodoses .linha-inline { align-items: flex-end; }

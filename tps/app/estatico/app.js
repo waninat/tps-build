@@ -195,7 +195,7 @@ function ligar() {
     atualizar(await api("POST", `/api/${E.sid}/calcular`, corpo, "Renormalizando…"));
     aviso("Plano renormalizado (dose relativa igual, UM novas)", true);
   });
-  $("#b-iso-cfg").onclick = () => abaDireita("iso");
+  $("#b-iso-cfg").onclick = () => abaEsquerda("iso");
   $("#o-tecnica").onchange = () => {
     const t = $("#o-tecnica").value, im = t === "IMRT" || t === "VMAT", dca = t === "DCA";
     $("#o-imrt").classList.toggle("oculto", !im); $("#o-3d").classList.toggle("oculto", im);
@@ -1289,8 +1289,64 @@ function mostrarIA() {
 
 // ------------------------------------------------------------------ tabelas
 const f1 = (v, n = 1) => v == null || isNaN(v) ? "—" : (+v).toFixed(n);
+
+// Consulta de dose: lista de perguntas (estrutura, tipo, valor, unidade) guardada neste computador e refeita a cada cálculo.
+const CONS = { itens: null, pedido: 0 };
+function consultasGuardadas() {
+  if (!CONS.itens) { const g = lerGuardado("tps_consultas_dose"); CONS.itens = Array.isArray(g) ? g : []; }
+  return CONS.itens;
+}
+function unidadesDaConsulta() {
+  const v = $("#cd-tipo").value === "V", u = $("#cd-uni"), antes = u.value;
+  u.innerHTML = v ? '<option value="gy">Gy</option><option value="pct">% da prescrição</option>' : '<option value="cc">cm³ (cc)</option><option value="pct">% do volume</option>';
+  if ([...u.options].some(o => o.value === antes)) u.value = antes;
+  $("#cd-rot").firstChild.textContent = v ? "Dose" : "Volume"; $("#cd-val").placeholder = v ? "ex.: 16" : "ex.: 1,2";
+}
+function textoDaConsulta(q) {
+  const n = String(q.valor).replace(".", ",");
+  return q.tipo === "V" ? `volume que recebe ≥ ${n} ${q.unidade === "pct" ? "% da prescrição" : "Gy"}` : `dose em ${n} ${q.unidade === "pct" ? "% do volume" : "cc"}`;
+}
+function respostaDaConsulta(x) {
+  if (!x) return "—";
+  if (x.erro) return `<span class="avisotxt">${esc(x.erro)}</span>`;
+  const v = (a, n) => f1(a, n).replace(".", ",");
+  return x.tipo === "V" ? `<b>${v(x.volume_pct, 1)} %</b> · ${v(x.volume_cc, 2)} cc${x.unidade === "pct" ? ` <span class="pequeno-txt">(${v(x.dose_gy, 2)} Gy)</span>` : ""}`
+    : `<b>${v(x.dose_gy, 2)} Gy</b> · ${v(x.dose_pct, 1)} % da prescrição${x.unidade === "pct" ? ` <span class="pequeno-txt">(${v(x.volume_cc, 2)} cc)</span>` : ""}`;
+}
+async function consultasDeDose() {
+  const tb = $("#tab-cons tbody"); if (!tb) return;
+  const todas = consultasGuardadas(), ests = E.resumo ? (E.resumo.estruturas || []).map(e => e.nome) : [];
+  const daqui = todas.map((q, i) => ({ ...q, i })).filter(q => ests.includes(q.estrutura));
+  const temDose = !!(E.resumo && E.resumo.resultado);
+  const linhas = (R) => daqui.map((q, k) => `<tr><td><div><b>${esc(q.estrutura)}</b> · ${textoDaConsulta(q)}</div><div class="cons-res">${temDose ? respostaDaConsulta(R && R[k]) : '<span class="pequeno-txt">calcule a dose</span>'}</div></td>` +
+    `<td><button class="pequeno" data-rem-cons="${q.i}" title="tirar esta consulta da lista">×</button></td></tr>`).join("");
+  tb.innerHTML = linhas(null);
+  tb.onclick = (ev) => { const b = ev.target.closest("[data-rem-cons]"); if (!b) return; todas.splice(+b.dataset.remCons, 1); guardar("tps_consultas_dose", todas); consultasDeDose(); };
+  if (!temDose || !daqui.length || !E.sid) return;
+  const pedido = ++CONS.pedido;
+  try {
+    const r = await api("POST", `/api/${E.sid}/dose/consulta`, { itens: daqui.map(({ estrutura, tipo, valor, unidade }) => ({ estrutura, tipo, valor, unidade })) });
+    if (pedido === CONS.pedido) tb.innerHTML = linhas(r.itens);
+  } catch (e) { /* sem dose no servidor: a tabela fica com as perguntas */ }
+}
+function novaConsultaDeDose() {
+  const valor = parseFloat(String($("#cd-val").value).replace(",", "."));
+  if (!$("#cd-est").value) throw new Error("Escolha a estrutura");
+  if (!(valor >= 0)) throw new Error("Digite o valor da consulta");
+  const q = { estrutura: $("#cd-est").value, tipo: $("#cd-tipo").value, valor, unidade: $("#cd-uni").value };
+  const todas = consultasGuardadas();
+  if (!todas.some(x => x.estrutura === q.estrutura && x.tipo === q.tipo && x.valor === q.valor && x.unidade === q.unidade)) todas.push(q);
+  guardar("tps_consultas_dose", todas); $("#cd-val").value = "";
+  if (!(E.resumo && E.resumo.resultado)) aviso("Consulta guardada: o resultado aparece quando a dose for calculada.", true);
+  consultasDeDose();
+}
+
 function tabelas() {
   const r = E.resumo, res = r && r.resultado;
+  { const ests = r ? (r.estruturas || []).map(e => e.nome) : [], s = $("#cd-est"), atual = s.value;
+    s.innerHTML = ests.map(n => `<option>${esc(n)}</option>`).join(""); if (ests.includes(atual)) s.value = atual;
+    if (!$("#cd-uni").options.length) unidadesDaConsulta(); }
+  consultasDeDose();
   if (!res) {
     $("#tab-estat tbody").innerHTML = ""; $("#resumo-dose").textContent = r && r.plano ? "Dose ainda não calculada" : "—"; $("#tab-indices").innerHTML = "";
   } else {
@@ -2214,7 +2270,7 @@ function desenharContornoPreview(g, T) {
 const WL_PRESETS = [["Tecidos moles", 400, 40], ["Abdome / pelve", 350, 40], ["Mediastino", 350, 50], ["Pulmão", 1500, -600],
   ["Osso", 1800, 400], ["Cérebro", 80, 40], ["Cabeça e pescoço", 350, 60], ["Fígado", 160, 60], ["Mama / parede", 500, 20],
   ["Larga", 2000, 0]];
-const ABAS_E = { caso: "sec-caso", otim: "sec-calc" };
+const ABAS_E = { caso: "sec-caso", otim: "sec-calc", iso: "sec-isodoses" };
 const ABAS_DOCA = { plano: "presc", campos: "feixes" };     // prescrição e feixes ficam no painel de baixo
 const COR_ABS = ["#00ffff", "#ff66ff", "#ffff66", "#7dff7d", "#ff9933", "#ffffff", "#a0a0ff"];
 const esc = (t) => String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -2291,6 +2347,7 @@ function abaEsquerda(id) {
   $$(".aba-e").forEach(b => b.classList.toggle("ativa", b.dataset.abae === id));
   $$(".aba-e-p").forEach(p => p.classList.toggle("oculto", p.id !== ABAS_E[id]));
   guardar("tps_aba_e", id);
+  if (id === "iso" && typeof desenharPainelIso === "function" && E.sid) desenharPainelIso();
 }
 function abaDireita(id) { const b = $(`.aba-d[data-abad=${id}]`); if (b) b.click(); }
 
@@ -2298,11 +2355,12 @@ function ligarInterface() {
   // abas do painel esquerdo
   $$(".aba-e").forEach(b => b.onclick = () => abaEsquerda(b.dataset.abae));
   $$(".aba-d").forEach(b => { if (!b.title) b.title = b.textContent.trim(); });
+  $("#cd-tipo").onchange = unidadesDaConsulta; $("#b-cd").onclick = () => tentar(async () => novaConsultaDeDose());
+  $("#cd-val").onkeydown = (ev) => { if (ev.key === "Enter") $("#b-cd").click(); };
   abaEsquerda(lerGuardado("tps_aba_e") || "caso");
   abasArrastaveis(".abas-esq", ".aba-e", "tps_ordem_abas_esq"); abasArrastaveis("#sec-caso .abas", ".aba", "tps_ordem_abas_caso");
   abasArrastaveis(".doca-topo", ".doca-aba", "tps_ordem_abas_doca"); abasArrastaveis(".abas-dir", ".aba-d", "tps_ordem_abas_dir");
   ligarPaineis();
-  $(".aba-d[data-abad=iso]").addEventListener("click", desenharPainelIso);
   // menus
   const fechar = () => $$(".menu").forEach(m => m.classList.remove("aberto"));
   $$(".menu-b").forEach(b => {

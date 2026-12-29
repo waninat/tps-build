@@ -3718,6 +3718,59 @@ class Sessao:
         if self.dose_atualizada and self.dose_fx is not None and self.resultado:
             self.resultado["restricoes"] = self._avaliar_restricoes(self.dose_fx * self.plano.prescricao.fracoes)
 
+    def consultar_dose(self, itens: list[dict]) -> dict:
+        """Consulta de dose–volume no plano atual, estrutura por estrutura, com os voxels (não com a curva do DVH).
+
+        Cada item: {"estrutura", "tipo": "V", "valor": dose, "unidade": "gy" | "pct"}  → volume que recebe pelo menos
+        essa dose (% do volume e cm³); "pct" = % da prescrição.
+        ou {"estrutura", "tipo": "D", "valor": volume, "unidade": "cc" | "pct"} → dose mínima no volume mais quente
+        desse tamanho (Gy e % da prescrição): D2cc, D95 %…
+        """
+        from tps.planejamento import restricoes
+        self._exigir(self.dose_atualizada, "Dose não calculada")
+        rx = float(self.plano.prescricao.dose_total_gy)
+        total = self.dose_fx * self.plano.prescricao.fracoes
+        vox = float(self.grade.voxel_cc)
+        cache, out = {}, []
+        for it in itens or []:
+            nome = str(it.get("estrutura", ""))
+            r = {"estrutura": nome, "tipo": it.get("tipo"), "valor": it.get("valor"), "unidade": it.get("unidade")}
+            e = self.estruturas.get(nome)
+            try:
+                v = float(it.get("valor"))
+                if e is None or not e.mascara.any():
+                    raise ValueError("estrutura sem volume na grade de dose")
+                if v < 0:
+                    raise ValueError("valor negativo")
+                if nome not in cache:
+                    cache[nome] = total[e.mascara]
+                d = cache[nome]
+                vol = d.size * vox
+                r["volume_total_cc"] = round(vol, 2)
+                if it.get("tipo") == "V":
+                    gy = v * rx / 100.0 if it.get("unidade") == "pct" else v
+                    n = int((d >= gy).sum())
+                    r.update(dose_gy=round(gy, 3), volume_pct=round(100.0 * n / d.size, 2), volume_cc=round(n * vox, 2))
+                elif it.get("tipo") == "D":
+                    if it.get("unidade") == "pct":
+                        if v > 100:
+                            raise ValueError("volume acima de 100 %")
+                        gy = restricoes.metrica(d, vox, f"D{v:g}%", rx)
+                        cc = vol * v / 100.0
+                    else:
+                        if v > vol:
+                            raise ValueError(f"a estrutura tem só {vol:.2f} cm³")
+                        gy = restricoes.metrica(d, vox, f"D{v:g}cc", rx)
+                        cc = v
+                    r.update(dose_gy=round(float(gy), 2), dose_pct=round(100.0 * float(gy) / rx, 1) if rx > 0 else None,
+                             volume_cc=round(cc, 2), volume_pct=round(100.0 * cc / vol, 2))
+                else:
+                    raise ValueError("tipo desconhecido")
+            except (TypeError, ValueError) as ex:
+                r["erro"] = str(ex)
+            out.append(r)
+        return {"prescricao_gy": rx, "voxel_cc": round(vox, 4), "itens": out}
+
     def restricoes_json(self) -> dict:
         self._exigir(self.dose_atualizada, "Dose não calculada")
         return self.resultado.get("restricoes") or {"resultados": [], "avisos": []}

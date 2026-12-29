@@ -166,6 +166,23 @@ def test_conjuntos_de_restricoes_por_fracionamento(cli):
     assert any(q["metrica"] == "V100%" for q in rr["resultados"])
     r = _ok(c.post(f"/api/{sid}/restricoes/conjunto", json={"id": None}))
     assert r["plano"]["protocolo_restricoes"] is None and r["resultado"]["restricoes"]["conjunto"] is None
+    # consulta de dose: volume que recebe uma dose (Gy ou % da prescrição) e dose num volume (cc ou %)
+    est = r["resultado"]["estatisticas"]["PTV_fantoma"]
+    q = _ok(c.post(f"/api/{sid}/dose/consulta", json={"itens": [
+        {"estrutura": "PTV_fantoma", "tipo": "D", "valor": 95, "unidade": "pct"},
+        {"estrutura": "PTV_fantoma", "tipo": "V", "valor": 100, "unidade": "pct"},
+        {"estrutura": "PTV_fantoma", "tipo": "V", "valor": 36.25, "unidade": "gy"},
+        {"estrutura": "PTV_fantoma", "tipo": "V", "valor": 0, "unidade": "gy"},
+        {"estrutura": "PTV_fantoma", "tipo": "D", "valor": 1.2, "unidade": "cc"},
+        {"estrutura": "PTV_fantoma", "tipo": "D", "valor": 1e6, "unidade": "cc"},
+        {"estrutura": "nao_existe", "tipo": "V", "valor": 5, "unidade": "gy"}]}))
+    d95, v100, v100gy, v0, d12, grande, falta = q["itens"]
+    assert abs(d95["dose_gy"] - est["D95"]) < 0.02 and abs(d95["dose_pct"] - 100 * d95["dose_gy"] / 36.25) < 0.1
+    assert v100["volume_pct"] == v100gy["volume_pct"] and v100["dose_gy"] == 36.25 and 0 < v100["volume_pct"] < 100
+    assert abs(v100["volume_cc"] - v100["volume_pct"] / 100 * v100["volume_total_cc"]) < 0.02
+    assert v0["volume_pct"] == 100.0 and abs(v0["volume_cc"] - v0["volume_total_cc"]) < 0.01
+    assert est["D95"] < d12["dose_gy"] <= est["Dmax"] and d12["volume_cc"] == 1.2
+    assert "erro" in grande and "erro" in falta
 
 
 def test_reducao_de_artefato_metalico(cli, tmp_path):
