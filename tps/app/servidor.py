@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import tempfile
 import threading
@@ -317,6 +318,75 @@ def _so_deste_computador(req: Request, o_que: str):
         raise ErroAcesso(f"{o_que}: só no próprio computador do TPS (este acesso vem de {cli})")
 
 
+_PS_FIREWALL = r"""
+$ErrorActionPreference='SilentlyContinue'
+$perfis = @(Get-NetConnectionProfile | ForEach-Object { @{nome=$_.Name; categoria="$($_.NetworkCategory)"; interface=$_.InterfaceAlias} })
+$regras = @(Get-NetFirewallRule -Direction Inbound | Where-Object { $_.DisplayName -like 'TPS*' } | ForEach-Object {
+  $f = $_ | Get-NetFirewallApplicationFilter; $p = $_ | Get-NetFirewallPortFilter
+  @{nome=$_.DisplayName; ligada="$($_.Enabled)"; acao="$($_.Action)"; perfis="$($_.Profile)"; programa=$f.Program; porta="$($p.LocalPort)"} })
+$fw = @(Get-NetFirewallProfile | ForEach-Object { @{perfil="$($_.Name)"; ligado="$($_.Enabled)"} })
+@{perfis=$perfis; regras=$regras; firewall=$fw} | ConvertTo-Json -Depth 4 -Compress
+"""
+
+
+def _powershell(script: str, espera: float = 20.0) -> str:
+    import subprocess
+    r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+                       capture_output=True, text=True, timeout=espera, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return r.stdout or ""
+
+
+def avaliar_firewall(d: dict, programa: str, porta: int) -> dict:
+    """Do que o Windows informou (perfis de rede, regras 'TPS*', firewall ligado por perfil), diz se a entrada
+    pela rede está liberada para este programa nesta porta e, se não, por quê. Função pura (testável sem Windows)."""
+    def lista(x):
+        return x if isinstance(x, list) else ([x] if x else [])
+    categorias = sorted({str(p.get("categoria", "")) for p in lista(d.get("perfis")) if p.get("categoria")})
+    nomes = {"Public": "Pública", "Private": "Privada", "DomainAuthenticated": "de domínio"}
+    fw_ligado = {str(f.get("perfil", "")): str(f.get("ligado", "")).lower() in ("true", "1") for f in lista(d.get("firewall"))}
+    perfil_fw = {"Public": "Public", "Private": "Private", "DomainAuthenticated": "Domain"}
+    prog = (programa or "").replace("/", "\\").lower()
+    serve, bloqueia = [], []
+    for r in lista(d.get("regras")):
+        if str(r.get("ligada", "")).lower() not in ("true", "1"):
+            continue
+        rp = str(r.get("programa") or "").lower()
+        do_programa = rp in ("", "any") or rp == prog
+        rporta = str(r.get("porta") or "").lower()
+        da_porta = rporta in ("", "any") or str(porta) in [x.strip() for x in rporta.split(",")]
+        if not (do_programa and da_porta):
+            continue
+        (bloqueia if str(r.get("acao", "")).lower() == "block" else serve).append(r)
+    faltam = []
+    for c in categorias:
+        if not fw_ligado.get(perfil_fw.get(c, c), True):
+            continue                                        # firewall desligado nesse perfil: passa
+        chave = perfil_fw.get(c, c).lower()
+        if not any(str(r.get("perfis", "")).lower() in ("any", "") or chave in str(r.get("perfis", "")).lower() for r in serve):
+            faltam.append(nomes.get(c, c))
+    problemas = []
+    if bloqueia:
+        problemas.append("há uma regra do firewall BLOQUEANDO o TPS (" + ", ".join(str(r.get("nome")) for r in bloqueia) + ")")
+    if faltam:
+        problemas.append("a rede deste computador está classificada como " + " e ".join(faltam)
+                         + " no Windows e não há regra do firewall liberando o TPS nesse tipo de rede")
+    return {"redes": [nomes.get(c, c) for c in categorias], "regras": len(serve), "liberado": not problemas,
+            "problemas": problemas}
+
+
+def diagnostico_do_firewall() -> dict | None:
+    """Estado do firewall do Windows para o TPS (None fora do Windows ou se não deu para consultar)."""
+    import json
+    import sys
+    if os.name != "nt":
+        return None
+    try:
+        d = json.loads(_powershell(_PS_FIREWALL) or "{}")
+        return avaliar_firewall(d, sys.executable, SERVINDO["porta"])
+    except Exception:  # noqa: BLE001
+        return None
+
+
 @app.get("/api/rede")
 def rede_ver(u: dict = Depends(usuario)):
     import socket
@@ -325,7 +395,30 @@ def rede_ver(u: dict = Depends(usuario)):
     return {"configurado": c["ativo"], "porta_configurada": c["porta"], "servindo_na_rede": aberto,
             "porta": SERVINDO["porta"], "computador": socket.gethostname(),
             "enderecos": [f"http://{ip}:{SERVINDO['porta']}" for ip in enderecos_da_rede()],
-            "reiniciar": c["ativo"] != aberto}
+            "reiniciar": c["ativo"] != aberto,
+            "porta_trocada": aberto and c["ativo"] and SERVINDO["porta"] != c["porta"]}
+
+
+@app.get("/api/rede/firewall")
+def rede_firewall(u: dict = Depends(usuario)):
+    """Consulta separada (o PowerShell leva 1–3 s): a janela abre na hora e este pedaço chega depois."""
+    return {"firewall": diagnostico_do_firewall(), "windows": os.name == "nt"}
+
+
+@app.post("/api/rede/firewall")
+def rede_liberar_firewall(req: Request, u: dict = Depends(usuario)):
+    """Cria a regra do firewall para este programa em todos os tipos de rede. O Windows pede a confirmação de
+    administrador (UAC) na tela deste computador."""
+    import sys
+    _so_deste_computador(req, "Liberar o TPS no firewall")
+    if os.name != "nt":
+        raise ErroUsuario("Só no Windows")
+    exe = sys.executable.replace("'", "''")
+    args = (f'advfirewall firewall add rule name="TPS (acesso pela rede)" dir=in action=allow program="{exe}" '
+            f'enable=yes profile=any').replace("'", "''")
+    _powershell(f"Start-Process -FilePath netsh.exe -ArgumentList '{args}' -Verb RunAs -WindowStyle Hidden -Wait", espera=120.0)
+    banco().auditar(u["login"], "acesso_rede_firewall", None, {"programa": sys.executable})
+    return rede_firewall(u)
 
 
 @app.post("/api/rede")

@@ -2982,19 +2982,40 @@ function ligarPaineis() {
 async function janelaRede() {
   const R = await api("GET", "/api/rede");
   const end = R.enderecos.length ? R.enderecos.map(e => `<code>${esc(e)}</code>`).join(" &nbsp; ") : "(nenhum endereço de rede encontrado neste computador)";
-  const v = await modal("Acesso pela rede", `<p class="pequeno-txt">Com o acesso ligado, os outros computadores da rede abrem o TPS <b>no navegador</b> (Edge ou Chrome), pelo endereço
+  const pv = modal("Acesso pela rede", `<p class="pequeno-txt">Com o acesso ligado, os outros computadores da rede abrem o TPS <b>no navegador</b> (Edge ou Chrome), pelo endereço
       deste computador. Cada pessoa entra com o seu usuário e a sua senha; os dados e os cálculos ficam neste computador, que precisa estar ligado com o TPS aberto.</p>
     <p>Agora: <b>${R.servindo_na_rede ? "ligado" : "desligado"}</b>${R.reiniciar ? ' <span class="avisotxt">(a mudança vale depois de fechar e abrir o TPS)</span>' : ""}<br>
-      Endereço${R.enderecos.length > 1 ? "s" : ""} para os outros computadores: ${end}<br><span class="pequeno-txt">Computador: ${esc(R.computador)} · porta ${R.porta}</span></p>
+      Endereço${R.enderecos.length > 1 ? "s" : ""} para os outros computadores: ${end}<br><span class="pequeno-txt">Computador: ${esc(R.computador)} · porta ${R.porta}</span>
+      ${R.porta_trocada ? `<br><span class="avisotxt">A porta ${R.porta_configurada} estava ocupada (outro TPS aberto?) e este abriu na ${R.porta}: use o endereço acima, com :${R.porta}.</span>` : ""}</p>
+    <div id="rede-fw" class="pequeno-txt">Verificando o firewall do Windows…</div>
     <label class="check"><input type="checkbox" name="ativo" ${R.configurado ? "checked" : ""}> aceitar outros computadores da rede</label>
     <div class="linha2"><label title="a porta do endereço; só mude se a 8770 estiver ocupada">Porta<input name="porta" type="number" min="1024" max="65535" value="${R.porta_configurada}"></label>
       <label>Sua senha (físico ou administrador)<input name="senha" type="password"></label></div>
-    <p class="pequeno-txt">O instalador já libera o TPS no firewall do Windows nas redes privada e de domínio. A conexão é HTTP dentro da rede da clínica, sem
+    <p class="pequeno-txt"><b>Se o outro computador não abrir:</b> (1) confira acima se está "ligado" — depois de marcar, é preciso fechar e abrir o TPS;
+      (2) no outro computador digite o endereço inteiro, com <code>http://</code> e a porta; (3) veja o aviso do firewall acima; (4) os dois precisam estar na mesma rede
+      (teste <code>ping ${esc((R.enderecos[0] || "").replace(/^http:\/\/|:\d+$/g, "") || "endereço")}</code> no outro).</p>
+    <p class="pequeno-txt">A conexão é HTTP dentro da rede da clínica, sem
       criptografia: não exponha este endereço para fora da rede. Pelo navegador, as pastas são as <b>deste</b> computador (o botão de escolher pasta não aparece: digite o caminho).
       A configuração inicial e esta tela só funcionam aqui, no computador do TPS.</p>`, { ok: "Gravar" });
+  firewallDaRede(false);
+  const v = await pv;
   if (!v) return;
   const r = await api("POST", "/api/rede", { ativo: !!v.ativo, porta: +v.porta || 8770, senha: v.senha });
   aviso(r.reiniciar ? `Acesso pela rede ${r.configurado ? "ligado" : "desligado"}: feche e abra o TPS para valer.` : "Acesso pela rede: sem mudança.", true);
+}
+async function firewallDaRede(liberar) {
+  const el = $("#rede-fw"); if (!el) return;
+  try {
+    const r = await api(liberar ? "POST" : "GET", "/api/rede/firewall"), f = r.firewall;
+    if (!$("#rede-fw")) return;
+    if (!r.windows) { el.textContent = ""; return; }
+    if (!f) { el.innerHTML = "Não foi possível consultar o firewall do Windows."; return; }
+    const redes = f.redes.length ? `Rede deste computador no Windows: <b>${esc(f.redes.join(", "))}</b>. ` : "";
+    el.innerHTML = f.liberado ? `${redes}Firewall: <b>liberado</b> para o TPS.`
+      : `<span class="avisotxt">${redes}Firewall: <b>não liberado</b> — ${esc(f.problemas.join("; "))}.</span>
+         <button type="button" class="b-mini" id="rede-fw-b">Liberar no firewall</button> <span>(o Windows vai pedir a confirmação de administrador)</span>`;
+    const b = $("#rede-fw-b"); if (b) b.onclick = () => { el.textContent = "Aguardando a confirmação do Windows…"; firewallDaRede(true); };
+  } catch (e) { if ($("#rede-fw")) el.textContent = "Firewall: " + e.message; }
 }
 async function janelaHistorico(q, titulo) {
   const H = await api("GET", `/api/${E.sid}/historico?` + Object.entries(q).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&"));

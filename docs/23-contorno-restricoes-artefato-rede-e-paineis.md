@@ -260,3 +260,19 @@ Comparação final do contorno (A = casca inteira, B = só acima de 1200 HU, C =
 escolheu a **C**, que virou o padrão (`casca_min_hu=1500`). É a mais fina e parecida com a peça em janela larga;
 em troca, no corte 72 o anel da cúpula quase some e nos cortes 72–73 voltam alguns pontos escuros abaixo da
 porta e um risco claro na cápsula.
+
+### Acesso pela rede não funcionava (29/12)
+
+Relato: o acesso de outro computador da rede não funciona (0.9.25). Aqui o servidor responde pelo endereço da
+rede; o que não é testável aqui é o firewall do Windows, e é onde está a causa mais provável: o instalador
+criava a regra só para redes **privada e de domínio** e só para `TPS.exe`. Com a rede classificada como
+"Pública" no Windows (o padrão de muita rede cabeada) a entrada fica bloqueada; e o atalho "TPS no navegador"
+usa `TPS-cmd.exe`, que não tinha regra.
+
+- Instalador: regra em todos os tipos de rede, para os dois executáveis.
+- Janela "Acesso pela rede": mostra como o Windows classifica a rede e se o firewall está liberado para este
+  programa (`/api/rede/firewall`, consulta por PowerShell; `avaliar_firewall` é função pura, com teste), avisa
+  regra de bloqueio, tem botão "Liberar no firewall" (pede a confirmação de administrador), avisa quando a porta
+  configurada estava ocupada e o TPS abriu em outra, e traz o passo a passo do que conferir.
+
+Não verificado: nada disto rodou em Windows (a consulta e o botão dependem do PowerShell de lá).

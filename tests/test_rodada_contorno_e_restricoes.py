@@ -1,5 +1,7 @@
 """Rodada de 28/12: pincel que evita estrutura / para na borda / preenche, lâminas selecionadas ajustadas a uma
 estrutura, conjuntos de restrições por sítio e fracionamento."""
+import os
+
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -264,6 +266,7 @@ def test_acesso_pela_rede_e_historico(cli):
     from tps.app import servidor
     c, caso = cli
     r = _ok(c.get("/api/rede"))
+    assert _ok(c.get("/api/rede/firewall")) == {"firewall": None, "windows": False} or os.name == "nt"
     assert r["configurado"] is False and r["servindo_na_rede"] is False and servidor.host_do_servidor() == "127.0.0.1"
     assert c.post("/api/rede", json={"ativo": True, "porta": 8770, "senha": "errada"}).status_code in (400, 401, 403)
     r = _ok(c.post("/api/rede", json={"ativo": True, "porta": 8790, "senha": "senha-forte-1"}))
@@ -297,3 +300,27 @@ def test_acesso_pela_rede_e_historico(cli):
     acoes = [x["acao"] for x in hi["itens"]]
     assert hi["tipo"] == "imagem" and "caso_aberto" in acoes and "contorno_nova" in acoes and "plano_criado" not in acoes
     assert hi["ultima_edicao"]["acao"] == "contorno_nova" and hi["itens"][0]["texto"] == "criou estrutura"
+
+
+def test_avaliacao_do_firewall():
+    """O diagnóstico do firewall a partir do que o Windows informa (função pura)."""
+    from tps.app.servidor import avaliar_firewall
+    exe = r"C:\Program Files\TPS\TPS.exe"
+    regra = {"nome": "TPS", "ligada": "True", "acao": "Allow", "perfis": "Private, Domain", "programa": exe, "porta": "Any"}
+    fw = [{"perfil": p, "ligado": "True"} for p in ("Domain", "Private", "Public")]
+    # rede Pública com a regra só em privada/domínio (o instalador até a 0.9.25): não liberado
+    r = avaliar_firewall({"perfis": {"categoria": "Public"}, "regras": regra, "firewall": fw}, exe, 8770)
+    assert not r["liberado"] and "Pública" in r["problemas"][0] and r["redes"] == ["Pública"]
+    # rede privada com a mesma regra: liberado
+    assert avaliar_firewall({"perfis": [{"categoria": "Private"}], "regras": [regra], "firewall": fw}, exe, 8770)["liberado"]
+    # regra em todos os perfis: liberado na Pública; regra de outro programa não conta
+    assert avaliar_firewall({"perfis": [{"categoria": "Public"}], "regras": [dict(regra, perfis="Any")], "firewall": fw}, exe, 8770)["liberado"]
+    assert not avaliar_firewall({"perfis": [{"categoria": "Public"}], "regras": [dict(regra, perfis="Any", programa=r"C:\outro.exe")],
+                                 "firewall": fw}, exe, 8770)["liberado"]
+    # regra de bloqueio do Windows (alguém clicou "Cancelar" no aviso): problema, mesmo com a de liberar
+    r = avaliar_firewall({"perfis": [{"categoria": "Private"}], "regras": [regra, dict(regra, nome="TPS.exe", acao="Block")],
+                          "firewall": fw}, exe, 8770)
+    assert not r["liberado"] and "BLOQUEANDO" in r["problemas"][0]
+    # firewall desligado no perfil: passa sem regra
+    assert avaliar_firewall({"perfis": [{"categoria": "Public"}], "regras": [],
+                             "firewall": [{"perfil": "Public", "ligado": "False"}]}, exe, 8770)["liberado"]

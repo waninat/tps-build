@@ -59,12 +59,19 @@ Name: "{autodesktop}\TPS"; Filename: "{app}\TPS.exe"; IconFilename: "{app}\tps.i
 
 [Run]
 ; regras do firewall do Windows: a tela do TPS para os outros computadores da rede (só tem efeito se o acesso pela
-; rede for ligado em Ferramentas) e o receptor DICOM (tomógrafo → TPS). Só nas redes privada e de domínio.
+; rede for ligado em Ferramentas) e o receptor DICOM (tomógrafo → TPS). Em todos os tipos de rede: muita clínica tem
+; a rede classificada como "Pública" no Windows, e com a regra só em privada/domínio o acesso não funcionava. O TPS
+; só escuta a rede quando o acesso é ligado por um físico, e pede login. Vale para os dois executáveis (janela e
+; "TPS no navegador").
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""TPS"""; Flags: runhidden
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""TPS"" dir=in action=allow program=""{app}\TPS.exe"" enable=yes profile=private,domain"; Flags: runhidden; StatusMsg: "Liberando o TPS no firewall (redes privada e de domínio)…"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""TPS (navegador)"""; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""TPS"" dir=in action=allow program=""{app}\TPS.exe"" enable=yes profile=any"; Flags: runhidden; StatusMsg: "Liberando o TPS no firewall…"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""TPS (navegador)"" dir=in action=allow program=""{app}\TPS-cmd.exe"" enable=yes profile=any"; Flags: runhidden
 Filename: "{app}\TPS-cmd.exe"; Parameters: "--casos-teste ""{userdocs}\TPS casos de teste"""; Flags: runhidden runasoriginaluser; StatusMsg: "Gerando casos de teste…"
 Filename: "{app}\TPS.exe"; Description: "Abrir o TPS agora"; Flags: postinstall nowait runasoriginaluser skipifsilent
 
 [UninstallRun]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""TPS"""; Flags: runhidden; RunOnceId: "firewall"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""TPS (navegador)"""; Flags: runhidden; RunOnceId: "firewall2"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""TPS (acesso pela rede)"""; Flags: runhidden; RunOnceId: "firewall3"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM TPS.exe"; Flags: runhidden waituntilterminated; RunOnceId: "fechar"
