@@ -131,7 +131,44 @@ def corrigir_corte(hu: np.ndarray, metal: np.ndarray, px_mm: float = 1.0, traco_
     metal = _com_a_casca(orig, metal, max(float(px_mm), 0.2))
     for _ in range(max(1, int(repeticoes))):
         saida = _corrigir_uma_vez(saida, metal, px_mm, traco_mm, passadas, clarao_mm)
-    return _desconfiar_do_que_mudou_muito(orig, saida, metal, max(float(px_mm), 0.2))
+    saida = _desconfiar_do_que_mudou_muito(orig, saida, metal, max(float(px_mm), 0.2))
+    return _definir_bordas_do_metal(orig, saida, metal)
+
+
+def _definir_bordas_do_metal(orig: np.ndarray, saida: np.ndarray, metal: np.ndarray, sigma: float = 0.7,
+                             de: float = 0.32, ate: float = 0.72) -> np.ndarray:
+    """Acabamento do contorno do metal. A máscara vem de limiar numa imagem cheia de artefato e sai com rebarbas,
+    dentes e degraus; devolvida crua, o metal fica com a borda serrilhada e mal definida.
+
+    1. Forma regularizada: sai o pixel de metal com menos de 2 vizinhos de metal (rebarba) e entra o pixel de fora
+       com 5 ou mais vizinhos de metal (dente).
+    2. Borda em média de volume: a forma é suavizada (gaussiana de `sigma` pixels) e vira a fração de metal de
+       cada pixel; o valor é tecido + fração × (metal − tecido), como numa TC sem artefato. O miolo do metal fica
+       com o valor original; o tecido por baixo vem da média do tecido mole em volta.
+    """
+    viz = ndimage.convolve(metal.astype(np.int16), np.ones((3, 3), np.int16), mode="constant") - metal
+    forma = (metal & (viz >= 2)) | (~metal & (viz >= 5))
+    tudo = forma | metal
+    if not forma.any():
+        return saida
+    mole = ~tudo & (saida > -300.0) & (saida < 300.0)
+    den = ndimage.gaussian_filter(mole.astype(np.float32), 3.0)
+    num = ndimage.gaussian_filter(np.where(mole, saida, 0.0).astype(np.float32), 3.0)
+    fundo = saida.copy()
+    troca = tudo & (den > 0.02)
+    fundo[troca] = num[troca] / den[troca]
+    miolo = forma & metal
+    dm = ndimage.gaussian_filter(miolo.astype(np.float32), 1.5)
+    nm = ndimage.gaussian_filter(np.where(miolo, orig, 0.0).astype(np.float32), 1.5)
+    v_metal = np.maximum(np.where(dm > 0.02, nm / np.maximum(dm, 0.02), 3000.0), 2000.0)
+    s = np.clip((ndimage.gaussian_filter(forma.astype(np.float32), sigma) - de) / (ate - de), 0.0, 1.0)
+    s = s * s * (3.0 - 2.0 * s)
+    out = saida.copy()
+    z = ndimage.binary_dilation(tudo, iterations=3)
+    out[z] = fundo[z] + (v_metal[z] - fundo[z]) * s[z]
+    cheio = miolo & (s >= 0.999)
+    out[cheio] = orig[cheio]
+    return out
 
 
 def _desconfiar_do_que_mudou_muito(orig: np.ndarray, saida: np.ndarray, metal: np.ndarray, px: float,

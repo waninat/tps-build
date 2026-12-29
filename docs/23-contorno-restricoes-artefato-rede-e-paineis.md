@@ -245,3 +245,13 @@ Fantoma sintético 25 HU; corte simulado 11,6 HU; 12 cortes em 68 s.
 Ajuste logo depois: com a beirada de 1 pixel no piso de 450 HU os arcos engordavam e se fundiam (cortes 70 e
 75 com o metal menos demarcado). A beirada ficou só onde a imagem passa de 1200 HU. Marcas azuis acima de
 300 HU: 71 % (70), 38 % (72), 73 % (77) — entre a quarta rodada e a versão com beirada larga.
+
+### Contorno do metal
+
+Retorno: o metal estava com as bordas pouco definidas. A máscara vem de limiar numa imagem cheia de artefato e
+sai com rebarbas e degraus; devolvida crua, a borda fica serrilhada. `_definir_bordas_do_metal` (último passo):
+tira o pixel de metal com menos de 2 vizinhos de metal, põe o de fora com 5 ou mais, e desenha a borda em média
+de volume — a forma suavizada (0,7 pixel) vira a fração de metal de cada pixel, e o valor é
+tecido + fração × (metal − tecido). O miolo do metal fica com o valor original. Com a rampa entre 0,32 e 0,72 a
+área acima de 300 HU praticamente não muda (259 → 269 pixels no corte 70); com 0,22–0,65 o metal engordava 12 %.
+O teste passou a exigir o miolo intacto e todo o metal acima de 1500 HU, em vez de metal idêntico pixel a pixel.

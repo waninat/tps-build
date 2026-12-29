@@ -216,7 +216,9 @@ def test_reducao_de_artefato_metalico(cli, tmp_path):
     cor = M.corrigir_corte(hu_art, m3)
     depois = np.abs(cor - verdade)[fora].mean()
     assert antes > 40 and depois < 0.35 * antes                     # o artefato cai para menos de um terço
-    assert np.array_equal(cor[metal], hu_art[metal])                # o metal fica como estava
+    miolo = ndimage.binary_erosion(metal, iterations=2)             # o miolo do metal fica como estava;
+    assert np.array_equal(cor[miolo], hu_art[miolo])                # a borda ganha média de volume, mas segue metal
+    assert cor[metal].min() > 1500
     assert np.allclose(M.corrigir_corte(verdade * 0 + 30, np.zeros((n, n), bool)), 30)   # sem metal, nada muda
     # pela sessão, numa cópia do fantoma com "metal" posto em 3 cortes
     import pydicom
