@@ -33,3 +33,9 @@ Itens pedidos para implementar juntos, quando a lista fechar. Não implementar a
    (fabricante/software), documentação. *A ver ao implementar:* o que fazer com o que já existe com o nome
    antigo — pasta de dados (`C:\ProgramData\TPS`), AE do receptor DICOM (`TPS`, já configurado no tomógrafo) e a
    atualização por cima da instalação atual.
+7. **Acesso pela rede em HTTPS, como o QualiRT** (29/12/2026) — hoje o endereço para os outros computadores é
+   `http://`; o usuário digitou `https://` por hábito (o QualiRT é https) e não abriu. Padronizar em HTTPS:
+   certificado próprio gerado na primeira vez, login e dados criptografados na rede.
+   *A ver ao implementar:* o aviso de "conexão não particular" nos outros computadores (aceitar uma vez ou
+   instalar o certificado); o que fazer com quem digitar `http://` (redirecionar para https); a janela própria
+   no computador do TPS continua local; ver como o QualiRT gera e guarda o certificado para fazer igual.
