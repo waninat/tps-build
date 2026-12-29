@@ -218,3 +218,26 @@ Medido no caso real: tecido a até 4,5 cm do metal abaixo de −200 HU 0,5 % →
 1,1 % → 0,7 %. Corte simulado com ruído: 41 → 11,7 HU. Tempo igual (63 s nos 12 cortes).
 
 Fica: um disco liso fraco em volta da porta nos cortes 71–74 e riscos finos fracos dentro do expansor.
+
+### Quinta rodada (segunda imagem marcada pelo usuário)
+
+Marcas novas: amarelo abaixo da porta (cortes 71–73), numa região entre o expansor e a pele do lado medial
+(71–73) e junto ao esterno (73, 75); azul nos vãos entre os arcos (70), no lado esquerdo do anel (72) e em toda a
+casca em "U" (77), que estava fina.
+
+- **Casca:** piso de 700 → 450 HU e crista de 250 → 180 HU, mais 1 pixel de beirada onde a imagem ainda passa
+  do piso; o alcance passou a ser contado a partir das partes finas do metal (12 mm) e não de qualquer metal,
+  para não pegar uma rajada clara junto à parede do tórax. Nas marcas azuis a fração acima de 300 HU foi de
+  61 → 100 % (corte 70), 35 → 57 % (72) e 62 → 88 % (77).
+- **Abaixo da porta:** `_desconfiar_do_que_mudou_muito`, depois das 3 repetições. No tecido mole, cada voxel
+  recebe confiança w = exp(−(mudança/220 HU)²) e passa a valer w·corrigido + (1 − w)·média do tecido mole
+  confiável em volta (4, 8 ou 16 mm). Ilhota clara pequena (< 60 mm²) onde a correção mexeu mais de 250 HU é
+  tratada como resto de rajada, não osso. Média nas marcas abaixo da porta: −37 → −4, −59 → −48, −58 → −33 HU
+  (o fluido do expansor longe do metal mede perto de 0). Com escala de 150 HU ficava mais liso mas apagava a
+  cápsula do expansor perto da porta; por isso 220.
+- **Região medial entre expansor e pele e junto ao esterno: não mudou, e provavelmente é gordura.** Mede
+  −105 a −130 HU e ficou igual em todas as variantes testadas (traço de 8 mm, clarão de 10 mm, metal dos cortes
+  vizinhos somado ao traço). A gordura da outra mama mede −115 a −120 HU. Testado e descartado: pontas da
+  interpolação por mediana de vários canais (criava riscos novos).
+
+Fantoma sintético 25 HU; corte simulado 11,6 HU; 12 cortes em 68 s.

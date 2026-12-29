@@ -127,19 +127,59 @@ def corrigir_corte(hu: np.ndarray, metal: np.ndarray, px_mm: float = 1.0, traco_
     saida = hu.astype(np.float32)
     if not metal.any():
         return saida
-    metal = _com_a_casca(saida, metal, max(float(px_mm), 0.2))
+    orig = saida
+    metal = _com_a_casca(orig, metal, max(float(px_mm), 0.2))
     for _ in range(max(1, int(repeticoes))):
         saida = _corrigir_uma_vez(saida, metal, px_mm, traco_mm, passadas, clarao_mm)
-    return saida
+    return _desconfiar_do_que_mudou_muito(orig, saida, metal, max(float(px_mm), 0.2))
 
 
-def _com_a_casca(hu: np.ndarray, metal: np.ndarray, px: float, piso_hu: float = 700.0, crista_hu: float = 250.0,
-                 alcance_mm: float = 25.0, largura_mm: float = 3.0, tangente: float = 0.7) -> np.ndarray:
+def _desconfiar_do_que_mudou_muito(orig: np.ndarray, saida: np.ndarray, metal: np.ndarray, px: float,
+                                   escala_hu: float = 220.0) -> np.ndarray:
+    """Acabamento: no tecido mole, onde a correção mexeu muito o resultado é menos confiável — ali o sinal
+    original era quase só artefato (clarão de centenas de HU, faixa preta) e sobra um erro de dezenas de HU,
+    que aparece como mancha mais escura ou mais clara que o tecido em volta.
+
+    Cada voxel de tecido mole recebe uma confiança w = exp(−(mudança/220 HU)²) e passa a valer
+    w·(valor corrigido) + (1 − w)·(média do tecido mole confiável em volta). A média é procurada em 4, depois 8,
+    depois 16 mm. Onde a correção mexeu pouco (w ≈ 1) nada muda; osso, pulmão, ar e metal não entram.
+    """
+    g = ndimage.median_filter(saida, size=5)
+    mole = (g > -300.0) & (g < 250.0) & ~metal
+    if not mole.any():
+        return saida
+    mudou = np.abs(saida - orig)
+    # ilhota clara pequena onde a correção mexeu muito é resto de rajada, não osso (osso é maior ou mexeu pouco)
+    rot, nr = ndimage.label((g >= 250.0) & ~metal)
+    if nr:
+        idx = np.arange(1, nr + 1)
+        resto = np.zeros(nr + 1, bool)
+        resto[1:] = (ndimage.sum(rot > 0, rot, idx) * px * px < 60.0) & (ndimage.mean(mudou, rot, idx) > 250.0)
+        mole |= resto[rot]
+    w = np.exp(-(mudou / escala_hu) ** 2).astype(np.float32)
+    peso = w * mole
+    est = np.zeros_like(saida)
+    tem = np.zeros(saida.shape, bool)
+    for sigma_mm in (16.0, 8.0, 4.0):                    # a mais fina que tiver vizinho confiável ganha
+        sg = sigma_mm / px
+        den = ndimage.gaussian_filter(peso, sg)
+        num = ndimage.gaussian_filter(saida * peso, sg)
+        ok = den > 0.15
+        est[ok] = num[ok] / den[ok]
+        tem |= ok
+    alvo = mole & tem
+    out = saida.copy()
+    out[alvo] = w[alvo] * saida[alvo] + (1.0 - w[alvo]) * est[alvo]
+    return out
+
+
+def _com_a_casca(hu: np.ndarray, metal: np.ndarray, px: float, piso_hu: float = 450.0, crista_hu: float = 180.0,
+                 alcance_mm: float = 12.0, largura_mm: float = 3.0, tangente: float = 0.7) -> np.ndarray:
     """Junta ao metal a casca fina dele que a média de volume deixa abaixo do limiar (a cúpula de uma porta, a
     parede de uma prótese oca): sem isso ela era tratada como clarão e saía cinza.
 
     Entra o que é crista fina na imagem original (passa de `crista_hu` acima da abertura morfológica de
-    `largura_mm`), está acima de `piso_hu`, a até `alcance_mm` do metal, ligado a ele, e CONTORNA o metal — a
+    `largura_mm`), está acima de `piso_hu`, a até `alcance_mm` de uma parte fina do metal, ligado a ela, e CONTORNA o metal — a
     normal da crista aponta para o centro do metal. As cristas radiais são rajadas do artefato e ficam de fora.
     Só as partes finas do metal crescem; metal maciço fica como está.
     """
@@ -147,7 +187,6 @@ def _com_a_casca(hu: np.ndarray, metal: np.ndarray, px: float, piso_hu: float = 
     r = max(2, int(round(largura_mm / px)))
     disco = np.hypot(*np.mgrid[-r:r + 1, -r:r + 1]) <= r
     crista = im - ndimage.grey_opening(im, footprint=disco)
-    perto = ndimage.distance_transform_edt(~metal) <= alcance_mm / px
     g = ndimage.gaussian_filter(im, 1.2)
     hyy = ndimage.sobel(ndimage.sobel(g, 0), 0)
     hxx = ndimage.sobel(ndimage.sobel(g, 1), 1)
@@ -169,9 +208,13 @@ def _com_a_casca(hu: np.ndarray, metal: np.ndarray, px: float, piso_hu: float = 
     if not fino.any():
         return metal
     longe_do_macico = ~ndimage.binary_dilation(macico, iterations=3)
+    perto = ndimage.distance_transform_edt(~fino) <= alcance_mm / px
     cand = ((crista >= crista_hu) & (im >= piso_hu) & perto & (alinhada >= tangente) & longe_do_macico) | fino
     rot, _ = ndimage.label(cand, structure=np.ones((3, 3)))
-    return metal | (np.isin(rot, np.unique(rot[fino])) & (rot > 0))
+    casca = np.isin(rot, np.unique(rot[fino])) & (rot > 0)
+    # mais 1 pixel de beirada da casca, onde a imagem ainda passa do piso (a parede em média de volume)
+    casca |= ndimage.binary_dilation(casca, structure=np.ones((3, 3))) & (im >= piso_hu) & longe_do_macico
+    return metal | casca
 
 
 def _corrigir_uma_vez(hu: np.ndarray, metal: np.ndarray, px_mm: float = 1.0, traco_mm: float = 4.0,
