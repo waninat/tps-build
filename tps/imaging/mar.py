@@ -174,7 +174,8 @@ def _desconfiar_do_que_mudou_muito(orig: np.ndarray, saida: np.ndarray, metal: n
 
 
 def _com_a_casca(hu: np.ndarray, metal: np.ndarray, px: float, piso_hu: float = 450.0, crista_hu: float = 180.0,
-                 alcance_mm: float = 12.0, largura_mm: float = 3.0, tangente: float = 0.7) -> np.ndarray:
+                 alcance_mm: float = 12.0, largura_mm: float = 3.0, tangente: float = 0.7,
+                 beirada_hu: float = 1200.0) -> np.ndarray:
     """Junta ao metal a casca fina dele que a média de volume deixa abaixo do limiar (a cúpula de uma porta, a
     parede de uma prótese oca): sem isso ela era tratada como clarão e saía cinza.
 
@@ -212,8 +213,9 @@ def _com_a_casca(hu: np.ndarray, metal: np.ndarray, px: float, piso_hu: float = 
     cand = ((crista >= crista_hu) & (im >= piso_hu) & perto & (alinhada >= tangente) & longe_do_macico) | fino
     rot, _ = ndimage.label(cand, structure=np.ones((3, 3)))
     casca = np.isin(rot, np.unique(rot[fino])) & (rot > 0)
-    # mais 1 pixel de beirada da casca, onde a imagem ainda passa do piso (a parede em média de volume)
-    casca |= ndimage.binary_dilation(casca, structure=np.ones((3, 3))) & (im >= piso_hu) & longe_do_macico
+    # mais 1 pixel de beirada da casca, só onde a imagem passa de `beirada_hu` (mais da metade do voxel é metal).
+    # Com a beirada no piso de 450 HU os arcos engordavam e se fundiam: o metal perdia o contorno.
+    casca |= ndimage.binary_dilation(casca, structure=np.ones((3, 3))) & (im >= beirada_hu) & longe_do_macico
     return metal | casca
 
 

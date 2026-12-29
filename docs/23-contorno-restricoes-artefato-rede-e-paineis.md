@@ -241,3 +241,7 @@ casca em "U" (77), que estava fina.
   interpolação por mediana de vários canais (criava riscos novos).
 
 Fantoma sintético 25 HU; corte simulado 11,6 HU; 12 cortes em 68 s.
+
+Ajuste logo depois: com a beirada de 1 pixel no piso de 450 HU os arcos engordavam e se fundiam (cortes 70 e
+75 com o metal menos demarcado). A beirada ficou só onde a imagem passa de 1200 HU. Marcas azuis acima de
+300 HU: 71 % (70), 38 % (72), 73 % (77) — entre a quarta rodada e a versão com beirada larga.
