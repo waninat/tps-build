@@ -255,3 +255,8 @@ de volume — a forma suavizada (0,7 pixel) vira a fração de metal de cada pix
 tecido + fração × (metal − tecido). O miolo do metal fica com o valor original. Com a rampa entre 0,32 e 0,72 a
 área acima de 300 HU praticamente não muda (259 → 269 pixels no corte 70); com 0,22–0,65 o metal engordava 12 %.
 O teste passou a exigir o miolo intacto e todo o metal acima de 1500 HU, em vez de metal idêntico pixel a pixel.
+
+Comparação final do contorno (A = casca inteira, B = só acima de 1200 HU, C = só acima de 1500 HU): o usuário
+escolheu a **C**, que virou o padrão (`casca_min_hu=1500`). É a mais fina e parecida com a peça em janela larga;
+em troca, no corte 72 o anel da cúpula quase some e nos cortes 72–73 voltam alguns pontos escuros abaixo da
+porta e um risco claro na cápsula.
