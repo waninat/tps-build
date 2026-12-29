@@ -127,9 +127,51 @@ def corrigir_corte(hu: np.ndarray, metal: np.ndarray, px_mm: float = 1.0, traco_
     saida = hu.astype(np.float32)
     if not metal.any():
         return saida
+    metal = _com_a_casca(saida, metal, max(float(px_mm), 0.2))
     for _ in range(max(1, int(repeticoes))):
         saida = _corrigir_uma_vez(saida, metal, px_mm, traco_mm, passadas, clarao_mm)
     return saida
+
+
+def _com_a_casca(hu: np.ndarray, metal: np.ndarray, px: float, piso_hu: float = 700.0, crista_hu: float = 250.0,
+                 alcance_mm: float = 25.0, largura_mm: float = 3.0, tangente: float = 0.7) -> np.ndarray:
+    """Junta ao metal a casca fina dele que a média de volume deixa abaixo do limiar (a cúpula de uma porta, a
+    parede de uma prótese oca): sem isso ela era tratada como clarão e saía cinza.
+
+    Entra o que é crista fina na imagem original (passa de `crista_hu` acima da abertura morfológica de
+    `largura_mm`), está acima de `piso_hu`, a até `alcance_mm` do metal, ligado a ele, e CONTORNA o metal — a
+    normal da crista aponta para o centro do metal. As cristas radiais são rajadas do artefato e ficam de fora.
+    Só as partes finas do metal crescem; metal maciço fica como está.
+    """
+    im = hu.astype(np.float32)
+    r = max(2, int(round(largura_mm / px)))
+    disco = np.hypot(*np.mgrid[-r:r + 1, -r:r + 1]) <= r
+    crista = im - ndimage.grey_opening(im, footprint=disco)
+    perto = ndimage.distance_transform_edt(~metal) <= alcance_mm / px
+    g = ndimage.gaussian_filter(im, 1.2)
+    hyy = ndimage.sobel(ndimage.sobel(g, 0), 0)
+    hxx = ndimage.sobel(ndimage.sobel(g, 1), 1)
+    hxy = ndimage.sobel(ndimage.sobel(g, 0), 1)
+    ang = 0.5 * np.arctan2(2.0 * hxy, hxx - hyy)
+    cy, cx = ndimage.center_of_mass(metal)
+    yy, xx = np.indices(im.shape)
+    ry, rx = yy - cy, xx - cx
+    alinhada = np.abs(-np.sin(ang) * rx + np.cos(ang) * ry) / (np.hypot(ry, rx) + 1e-6)
+    # Só cresce a partir das partes FINAS do metal (até uns 4 px de largura) e longe das partes maciças: em volta
+    # de um metal maciço a "crista" é só a borda borrada dele com o clarão, e juntá-la piorava a correção.
+    d2 = np.hypot(*np.mgrid[-2:3, -2:3]) <= 2
+    macico = ndimage.binary_opening(metal, structure=d2)
+    fino = metal & ~macico
+    rf_, nf = ndimage.label(fino, structure=np.ones((3, 3)))
+    if nf:                                         # rebarba de poucos pixels num metal maciço não é casca
+        tam = ndimage.sum(fino, rf_, np.arange(1, nf + 1))
+        fino = np.isin(rf_, 1 + np.nonzero(tam >= 8)[0])
+    if not fino.any():
+        return metal
+    longe_do_macico = ~ndimage.binary_dilation(macico, iterations=3)
+    cand = ((crista >= crista_hu) & (im >= piso_hu) & perto & (alinhada >= tangente) & longe_do_macico) | fino
+    rot, _ = ndimage.label(cand, structure=np.ones((3, 3)))
+    return metal | (np.isin(rot, np.unique(rot[fino])) & (rot > 0))
 
 
 def _corrigir_uma_vez(hu: np.ndarray, metal: np.ndarray, px_mm: float = 1.0, traco_mm: float = 4.0,
@@ -190,17 +232,38 @@ def _corrigir_uma_vez(hu: np.ndarray, metal: np.ndarray, px_mm: float = 1.0, tra
     perto = ndimage.distance_transform_edt(~met) <= 40.0 / px
     eps = 20.0                                          # raio com pouco caminho na prévia: não dá para normalizar
     for _ in range(max(1, int(passadas))):
-        # prévia sem risco: ar = 0, tecido mole = 1 (chapado), pulmão bem suavizado, osso com o valor dele
+        # Prévia em classes, com as BORDAS NÍTIDAS: fora do corpo = 0, tecido mole = 1 (chapado), pulmão/gás com
+        # o valor dele bem suavizado (só por dentro), osso com o valor dele.
+        # As bordas nítidas importam para os raios que passam pelo metal e correm rente à pele ou à parede do
+        # tórax: com a pele borrada na prévia (era classificada como "pulmão" e suavizada em 6 mm) a correção
+        # borrava a pele de verdade ao longo desses raios — escurecia o tecido logo abaixo e clareava o ar logo
+        # acima, a faixa preta que ficava atravessando a mama do outro lado.
         s = ndimage.gaussian_filter(fonte, 2.0 / px)
         s2 = ndimage.median_filter(s, size=5)
-        pulmao = ndimage.gaussian_filter(np.clip(fonte, 0.0, 1.0), 6.0 / px)
-        previa = np.where(s2 < 0.15, 0.0, np.where(s2 < 0.80, pulmao, 1.0)).astype(np.float32)
+        fino = ndimage.gaussian_filter(fonte, 1.0)
+        rot, _ = ndimage.label(fino < 0.5)
+        nas_bordas = np.unique(np.concatenate([rot[0], rot[-1], rot[:, 0], rot[:, -1]]))
+        fora = np.isin(rot, nas_bordas[nas_bordas > 0])              # ar ligado à borda da imagem
         # Perto do metal, o que parece ar ou pulmão mas está num vão estreito (até 24 mm) entre tecido mole é
-        # faixa escura do artefato, não anatomia: na prévia vira tecido. Sem isso a prévia guardava o buraco e a
-        # correção o devolvia. O pulmão de verdade é largo demais para fechar.
+        # faixa escura do artefato, não anatomia: na prévia vira tecido. O pulmão de verdade é largo demais.
         mole = s2 >= 0.80
         fech = ndimage.binary_closing(np.pad(mole, rf + 2), structure=disco)[rf + 2:-(rf + 2), rf + 2:-(rf + 2)]
-        previa[fech & perto & ~mole] = 1.0
+        vao_escuro = fech & ~mole & perto
+        fora &= ~vao_escuro
+        # Por dentro do corpo, região escura (abaixo de −400 HU) só é pulmão/gás se tiver ar de verdade (mais de
+        # 3 % abaixo de −700 HU); faixa escura sem ar nenhum é artefato e fica como tecido.
+        esc = ~fora & (fino < 0.6) & ~vao_escuro
+        rot, nr = ndimage.label(esc)
+        gas = np.zeros_like(esc)
+        if nr:
+            idx = np.arange(1, nr + 1)
+            com_ar = np.zeros(nr + 1, bool)
+            com_ar[1:] = ndimage.sum(s2 < 0.3, rot, idx) > 0.03 * ndimage.sum(esc, rot, idx)
+            gas = com_ar[rot]
+        sg = 6.0 / px
+        v_gas = ndimage.gaussian_filter(np.clip(fonte, 0.0, 1.0) * gas, sg) \
+            / np.maximum(ndimage.gaussian_filter(gas.astype(np.float32), sg), 1e-3)
+        previa = np.where(fora, 0.0, np.where(gas, v_gas, 1.0)).astype(np.float32)
         osso = (s2 > 1.22) & ~nao_osso
         previa[osso] = s[osso]
         previa = ndimage.gaussian_filter(previa, 0.8)

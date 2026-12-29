@@ -190,3 +190,31 @@ PTV MAMA D 1,039 ± 0,189; coração 1,049 ± 0,033.
 Custos: o tempo triplica (12 cortes: 18 s → 63 s em 2 núcleos). No fantoma sintético sem ruído o erro médio
 subiu de 23 para 25 HU. Continuam faixas fracas no coração nos cortes 72–73 e, no 73, um leque um pouco mais
 claro acima da porta.
+
+### Quarta rodada (marcas do usuário sobre o resultado)
+
+O usuário marcou na imagem: em amarelo, onde ficou preto e deveria ser cinza (faixa atravessando a região
+medial e a mama do outro lado, parede lateral do outro lado, abaixo da porta nos cortes 71–73); em azul, onde
+ficou cinza e é metal (a cúpula da porta nos cortes 72–73, a casca em "U" nos cortes 75–77). As marcas foram
+lidas da imagem e viraram máscaras para medir.
+
+Achados:
+
+- **A faixa preta longe do metal era dano da própria correção, não resto do artefato.** Na prévia, a transição
+  pele–ar (e pulmão–parede) caía na classe "pulmão", que é suavizada em 6 mm. Para os raios que passam pelo
+  metal e correm rente à pele, a correção então borrava a pele de verdade: tecido logo abaixo escurecia, ar logo
+  acima clareava. Nas marcas amarelas a fração abaixo de −200 HU era 13 % no original e tinha subido para 26 %.
+  Agora a prévia tem **bordas nítidas**: fora do corpo (ar ligado à borda da imagem, cortado em −500 HU) = 0;
+  dentro, tecido = 1; região escura só é pulmão/gás se tiver ar de verdade (mais de 3 % abaixo de −700 HU), e aí
+  é suavizada só por dentro. Faixa escura sem ar nenhum fica como tecido. Fração abaixo de −200 HU nas marcas:
+  3 %. As faixas do coração nos cortes 72–73 também sumiram (coração 1,050 ± 0,029, igual ao original).
+- **A casca do metal estava fora da máscara.** A cúpula tem parede fina: fica entre 700 e 2500 HU por média de
+  volume, abaixo do limiar, e era tratada como clarão. `_com_a_casca` junta ao metal as cristas finas da imagem
+  original que contornam o metal (normal da crista apontando para o centro); as radiais são rajadas e ficam de
+  fora. Só cresce a partir de partes finas do metal: em volta de metal maciço a "crista" é a borda borrada dele,
+  e juntá-la piorava o fantoma sintético (23 → 33 HU); com a restrição ficou em 23,5.
+
+Medido no caso real: tecido a até 4,5 cm do metal abaixo de −200 HU 0,5 % → 0,2 %; acima de 250 HU
+1,1 % → 0,7 %. Corte simulado com ruído: 41 → 11,7 HU. Tempo igual (63 s nos 12 cortes).
+
+Fica: um disco liso fraco em volta da porta nos cortes 71–74 e riscos finos fracos dentro do expansor.
