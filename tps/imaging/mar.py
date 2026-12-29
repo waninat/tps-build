@@ -113,13 +113,16 @@ def _interpolar_traco(p: np.ndarray, traco: np.ndarray) -> np.ndarray:
 
 
 def corrigir_corte(hu: np.ndarray, metal: np.ndarray, px_mm: float = 1.0, traco_mm: float = 4.0,
-                   passadas: int = 2) -> np.ndarray:
+                   passadas: int = 2, clarao_mm: float = 5.0) -> np.ndarray:
     """NMAR num corte [ny, nx] (HU). `metal`: máscara do metal no corte. Devolve o corte corrigido (HU, float32).
 
     Ajustado num caso real (porta metálica de expansor de mama, TC de 0,98 mm): o que mais pesou foi a largura do
     traço — com o traço só do tamanho do metal sobravam riscos claros atravessando o coração; com 4 mm de folga
     (o clarão em volta do metal também está corrompido) eles somem — e a prévia em classes chapadas feita em
     duas passadas (a segunda parte do resultado da primeira, que já tem bem menos risco que a interpolação linear).
+    Nos cortes com dois pedaços de metal (cúpula e ímã) ainda ficava um borrão claro entre eles e agulhas em volta:
+    o traço passou a cobrir também o clarão e o vão entre os pedaços, e a região colada no metal é acabada com
+    piso e mediana (ver o fim da função).
     """
     if not metal.any():
         return hu.astype(np.float32)
@@ -142,8 +145,22 @@ def corrigir_corte(hu: np.ndarray, metal: np.ndarray, px_mm: float = 1.0, traco_
     base = mu.copy()
     base[met] = float(np.median(viz)) if viz.size else 1.0
     p = _radon(base, cos, sen, nd)
+    # Região cujo traço é trocado no sinograma: o metal com folga, mais o clarão colado nele (o que passa de
+    # 300 HU a até 5 mm do metal e está ligado a ele), mais o vão entre pedaços de metal próximos — é entre dois
+    # metais que os raios saem mais errados, e sem isso ficava um borrão claro entre a cúpula e o ímã da porta.
     larga = ndimage.binary_dilation(met, iterations=max(1, int(round(traco_mm / px))))
-    traco = _radon(larga.astype(np.float32), cos, sen, nd) > 0.05
+    suave = ndimage.gaussian_filter(mu, 1.0)
+    cand = ((suave > 1.3) & ndimage.binary_dilation(met, iterations=max(2, int(round(clarao_mm / px))))) | larga
+    rot, _ = ndimage.label(cand)
+    regiao = (np.isin(rot, np.unique(rot[met])) & (rot > 0)) | larga
+    f = max(4, int(round(8.0 / px)))
+    vao = ndimage.binary_closing(np.pad(met, f + 4), iterations=f)[f + 4:-(f + 4), f + 4:-(f + 4)]
+    regiao |= vao
+    regiao = ndimage.binary_dilation(regiao, iterations=1)
+    colado = larga | ndimage.binary_dilation(vao, iterations=1)        # onde não há informação que preste
+    nao_osso = ndimage.binary_dilation(met, iterations=1) | vao       # na prévia, o que é claro aqui não é osso
+    clarao = regiao & ~met & (suave > 1.3)
+    traco = _radon(regiao.astype(np.float32), cos, sen, nd) > 0.05
     # 1ª aproximação: interpolação linear simples, só para montar a prévia
     p_li = _interpolar_traco(p, traco)
     fonte = base + _retroprojetar(_filtrar(p_li - p), cos, sen, n)
@@ -155,7 +172,7 @@ def corrigir_corte(hu: np.ndarray, metal: np.ndarray, px_mm: float = 1.0, traco_
         s2 = ndimage.median_filter(s, size=5)
         pulmao = ndimage.gaussian_filter(np.clip(fonte, 0.0, 1.0), 6.0 / px)
         previa = np.where(s2 < 0.15, 0.0, np.where(s2 < 0.80, pulmao, 1.0)).astype(np.float32)
-        osso = (s2 > 1.22) & ~ndimage.binary_dilation(met, iterations=1)
+        osso = (s2 > 1.22) & ~nao_osso
         previa[osso] = s[osso]
         previa = ndimage.gaussian_filter(previa, 0.8)
         pp = _radon(previa, cos, sen, nd)
@@ -169,6 +186,22 @@ def corrigir_corte(hu: np.ndarray, metal: np.ndarray, px_mm: float = 1.0, traco_
     delta = (fonte - base)[oy:oy + ny, ox:ox + nx] * 1000.0
     orig = hu.astype(np.float32)
     saida = orig + delta
+    # Colado no metal não há informação que preste. Duas regras para não deixar lixo ali:
+    # - o que era clarão não pode virar buraco: fica no mínimo 150 HU abaixo do tecido em volta;
+    # - mediana 5×5 na região trocada (menos o metal e o que continua acima de 1000 HU — casca de metal em volume
+    #   parcial), que tira as agulhas claras e escuras que saem do metal.
+    reg = colado[oy:oy + ny, ox:ox + nx]
+    cl = clarao[oy:oy + ny, ox:ox + nx]
+    # tecido em volta medido na imagem JÁ corrigida (na original o anel em volta do metal é clarão e puxa para cima)
+    anel = ndimage.binary_dilation(regiao, iterations=max(3, int(round(5.0 / px)))) & ~regiao
+    va = saida[anel[oy:oy + ny, ox:ox + nx] & (saida > -300.0) & (saida < 300.0)]
+    tec = float(np.median(va)) if va.size else 0.0
+    saida[cl] = np.maximum(saida[cl], tec - 150.0)
+    tmp = saida.copy()
+    tmp[metal] = tec
+    med = ndimage.median_filter(tmp, size=max(3, 2 * int(round(2.5 / px)) + 1))
+    zona = reg & ~metal & (saida < 1000.0)
+    saida[zona] = med[zona]
     saida[metal] = orig[metal]
     return np.clip(saida, min(float(orig.min()), -1000.0), None).astype(np.float32)
 

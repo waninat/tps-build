@@ -142,3 +142,28 @@ Resultado no caso (12 cortes da porta, 18 s em 2 núcleos):
 O que sobra: riscos fracos novos atravessando o coração nos cortes em que o artefato original era leve (o desvio
 padrão no coração sobe de 0,029 para 0,033), e um resto de risco dentro do expansor nos dois cortes piores. No
 teste sintético o erro médio fora do metal vai de 108 para 19 HU. Continua sem teste em prótese de quadril.
+
+### Segunda rodada no mesmo caso (cortes com cúpula + ímã)
+
+Retorno: os cortes 70, 75 e 77 ficaram ótimos; 71, 72 e 73 ainda precisavam melhorar. Nesses três a porta
+aparece em dois pedaços de metal (a cúpula e o ímã) e sobrava um borrão claro entre eles, além de agulhas
+claras e escuras saindo do metal.
+
+O que mudou em `corrigir_corte`:
+
+- O traço trocado no sinograma passou a cobrir, além do metal com 4 mm de folga, o **clarão colado no metal**
+  (acima de 300 HU, até 5 mm do metal e ligado a ele) e o **vão entre pedaços de metal próximos** (fechamento
+  de 8 mm). É entre dois metais que os raios saem mais errados.
+- Na prévia, o que é claro dentro do vão não é tratado como osso.
+- Acabamento da região colada no metal (onde não há informação que preste): o que era clarão não pode virar
+  buraco (mínimo de 150 HU abaixo do tecido em volta, medido na imagem já corrigida) e mediana 5×5 só nessa
+  região, sem mexer no metal.
+
+Medido (mesma conta da rodada anterior, tecido a até 4,5 cm do metal, 8 cortes): abaixo de −200 HU
+10 % → 2,2 % (versão anterior) → 1,7 %; acima de 250 HU 10 % → 2,6 % → 1,1 %. PTV MAMA D: densidade relativa
+1,049 ± 0,256 → 1,038 ± 0,191. Coração 1,049 ± 0,029 → 1,049 ± 0,032 (não piorou nem melhorou). No fantoma
+sintético (dois metais, osso no meio) o erro médio foi de 19 para 23 HU — o traço mais largo custa um pouco
+quando não há clarão; com 6 mm de alcance do clarão em vez de 5 o custo subia para 31 HU, por isso 5.
+
+O que continua: faixas fracas no coração nos cortes 72–73 e, colada no metal, a imagem é estimativa (lisa),
+não medida. A casca fina de metal em volume parcial fica mais fina.
