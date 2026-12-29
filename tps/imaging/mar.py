@@ -113,7 +113,8 @@ def _interpolar_traco(p: np.ndarray, traco: np.ndarray) -> np.ndarray:
 
 
 def corrigir_corte(hu: np.ndarray, metal: np.ndarray, px_mm: float = 1.0, traco_mm: float = 4.0,
-                   passadas: int = 2, clarao_mm: float = 5.0, repeticoes: int = 3) -> np.ndarray:
+                   passadas: int = 2, clarao_mm: float = 5.0, repeticoes: int = 3,
+                   casca_min_hu: float | None = None) -> np.ndarray:
     """NMAR num corte [ny, nx] (HU), aplicado `repeticoes` vezes em cadeia (o resultado de uma vez é a entrada da
     seguinte). `metal`: máscara do metal no corte. Devolve o corte corrigido (HU, float32).
 
@@ -128,7 +129,10 @@ def corrigir_corte(hu: np.ndarray, metal: np.ndarray, px_mm: float = 1.0, traco_
     if not metal.any():
         return saida
     orig = saida
-    metal = _com_a_casca(orig, metal, max(float(px_mm), 0.2))
+    casca = _com_a_casca(orig, metal, max(float(px_mm), 0.2))
+    # `casca_min_hu`: da casca achada, só conta como metal o que passa desse valor na imagem original (metal mais
+    # fino e nítido; o resto da parede em média de volume é tratado como tecido)
+    metal = casca if casca_min_hu is None else metal | (casca & (orig >= float(casca_min_hu)))
     for _ in range(max(1, int(repeticoes))):
         saida = _corrigir_uma_vez(saida, metal, px_mm, traco_mm, passadas, clarao_mm)
     saida = _desconfiar_do_que_mudou_muito(orig, saida, metal, max(float(px_mm), 0.2))
