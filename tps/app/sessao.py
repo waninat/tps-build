@@ -3663,6 +3663,13 @@ class Sessao:
                 out[chave] = perto if chave.endswith("_Ipsi") else longe
             elif len(dist) == 1 and chave.endswith("_Ipsi"):
                 out[chave] = next(iter(dist))              # só um lado contornado: é o do tratamento
+            elif not dist and chave.endswith("_Contra"):
+                # contralateral contornada sem lado no nome ("MAMA CONTRA", "Pulmão contralateral")
+                raiz = {"Breast": r"mama|breast", "Lung": r"pulm|lung"}.get(base)
+                for n, e in self.estruturas.items():
+                    if raiz and e.mascara.any() and re.search(raiz, n, re.IGNORECASE) and re.search(r"contra", n, re.IGNORECASE):
+                        out[chave] = n
+                        break
         return out
 
     def conjuntos_de_restricoes(self, sitio: str = "") -> dict:

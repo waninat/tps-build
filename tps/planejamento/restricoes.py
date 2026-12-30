@@ -331,6 +331,8 @@ def avaliar(doses: dict, voxel_cc: float, prescricao_gy: float, fracoes: int, al
     for chave in [k for k in orgaos if k.endswith(("_Ipsi", "_Contra"))]:
         real = (lados or {}).get(chave)
         base = chave.rsplit("_", 1)[0]
+        if real and real not in por_tg and real in doses:    # estrutura sem lado no nome (ex.: "MAMA CONTRA")
+            por_tg[real] = [real]
         if real and real in por_tg:
             rotulo = "ipsilateral" if chave.endswith("_Ipsi") else "contralateral"
             orgaos.setdefault(real, [])
