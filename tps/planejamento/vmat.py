@@ -1417,7 +1417,7 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
                   dinamico: bool = True, folga: float = 0.35,
                   reduzir: list | None = None, nucleo: np.ndarray | None = None, razao_alvo: float = 1.055,
                   fator_reducao: float | None = None,
-                  aperto_queda: float = 1.0, peso_faixa: float = 3.0, metodo: str = "colunas", iter_nivel: int = 60, progressivo: bool = False, polimentos: int = 0, peso_tecido: float = 1.0, jaw_y_segue: bool = False, jaw_x_segue: bool = True, entrega: str = "continua", fator_tempo: float = 2.0, partida: str = "auto", tempo_entrega_s: float | None = None, largura_min_mm: float | None = None, reotimizar: bool = False, um_na_grade: bool = False, _so_sequenciar: bool = False, _diag: dict | None = None) -> ResultadoVMAT:
+                  aperto_queda: float = 1.0, peso_faixa: float = 3.0, metodo: str = "colunas", iter_nivel: int = 60, progressivo: bool = False, polimentos: int = 0, peso_tecido: float = 1.0, jaw_y_segue: bool = False, jaw_x_segue: bool = True, entrega: str = "continua", fator_tempo: float = 2.0, partida: str = "auto", tempo_entrega_s: float | None = None, largura_min_mm: float | None = None, reotimizar: bool = False, um_na_grade: bool = False, cobertura_pct: float | None = None, _so_sequenciar: bool = False, _diag: dict | None = None) -> ResultadoVMAT:
     """Otimiza os arcos do plano (campos com arco_fim/sentido). objetivos: imrt.Objetivo. evitar: [(nome, máscara,
     modo)]; flash_mm > 0 liga o auto-flash.
     reduzir: [(nome, máscara, peso)] — órgãos em que a dose é empurrada para o mais baixo possível (redução
@@ -1523,6 +1523,14 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
                                                            passo_g))
     rx_max = max(o.dose_gy for o in alvos)
     auto = reduzir is not None
+
+    def _homog(D_):
+        """(D2/Dfrio, Dfrio/média) do alvo; Dfrio = D98, ou o percentil da cobertura pedida (cobertura_pct)."""
+        if not cobertura_pct:
+            return I.homogeneidade(D_)
+        frio, d2 = np.percentile(D_, [100.0 - float(cobertura_pct), 98])
+        return float(d2 / max(frio, 1e-9)), float(frio / max(float(D_.mean()), 1e-9))
+
     if auto and nucleo is not None and (todos_alvos & nucleo).any() and (todos_alvos & ~nucleo).any():
         # máximo dentro do CTV: a casca PTV − CTV não passa de 104,5%
         objetivos = list(objetivos) + [I.Objetivo("casca do alvo", todos_alvos & ~nucleo, "max", 1.045 * rx_max,
@@ -1532,7 +1540,15 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
         for o in alvos:
             f_lo = 1.0 - 0.35 * (razao_alvo - 1.0)              # D2/D98 = 1,055 → 98,1% a 103%; 1,07 → 97,5% a 103,9%
             f_hi = f_lo * razao_alvo - 0.005
-            faixa.append(I.Objetivo(o.nome + " (mín)", o.mascara, "min", f_lo * o.dose_gy, peso=peso_faixa))
+            if cobertura_pct:
+                # cobertura por volume (ex.: 96%): a fração restante do alvo pode ficar mais fria — é o que deixa
+                # ceder a borda vizinha a um órgão (PTV medial junto da mama contralateral), como no plano manual
+                faixa.append(I.Objetivo(o.nome + " (mín)", o.mascara, "dvh_min", f_lo * o.dose_gy,
+                                        volume_pct=float(cobertura_pct), peso=peso_faixa))
+                faixa.append(I.Objetivo(o.nome + " (piso)", o.mascara, "min", 0.85 * o.dose_gy,
+                                        peso=peso_faixa / 6.0))
+            else:
+                faixa.append(I.Objetivo(o.nome + " (mín)", o.mascara, "min", f_lo * o.dose_gy, peso=peso_faixa))
             if o.dose_gy >= rx_max - 1e-6:
                 faixa.append(I.Objetivo(o.nome + " (máx)", o.mascara, "max", f_hi * o.dose_gy, peso=peso_faixa))
         objetivos = list(objetivos) + faixa
@@ -2172,7 +2188,7 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
             melhor_w, melhor_f = None, None
             for _ in range(7):
                 w_ = otimizar_um_exata(M_, w_, 150)
-                r_, _ = I.homogeneidade((M_ @ w_)[i_alvo0])
+                r_, _ = _homog((M_ @ w_)[i_alvo0])
                 if r_ <= razao_alvo:
                     if melhor_f is None or custo.fator_reducao > melhor_f:
                         melhor_w, melhor_f = w_.copy(), custo.fator_reducao
@@ -2252,7 +2268,7 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
                 hist.append(float(custo(D)[0]))
             etapas["fator_no_arco"].append(round(custo.fator_reducao, 4))
             etapas.setdefault("refino", []).append({"trocas": n_tr, "custo": round(hist[-1], 5),
-                                                    "D2/D98": round(I.homogeneidade(D[i_alvo0])[0], 4)})
+                                                    "D2/D98": round(_homog(D[i_alvo0])[0], 4)})
             if _diag is not None:
                 _diag["D_it"].append(D.copy())
             if n_tr == 0:
@@ -2393,7 +2409,7 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
         aviso("Acertando as UM com a dose na grade do plano…")
         w = otimizar_um_exata(Mf, w, 300)
         etapas["fino_depois_das_um"] = round(float(custo(Mf @ w)[0]), 5)
-        etapas["fino_D2/D98"] = round(float(I.homogeneidade((Mf @ w)[i_alvo0])[0]), 4)
+        etapas["fino_D2/D98"] = round(float(_homog((Mf @ w)[i_alvo0])[0]), 4)
         del Mf
     if _diag is not None:
         _diag.update(Acp=Acp, Bcp=Bcp, w=w, hist=hist, etapas=etapas)

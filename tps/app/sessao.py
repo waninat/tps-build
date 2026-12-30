@@ -3241,6 +3241,7 @@ class Sessao:
                                 partida=str(vm.get("partida") or "auto"),
                                 largura_min_mm=float(vm["largura_min_mm"]) if vm.get("largura_min_mm") else None,
                                 um_na_grade=bool(vm.get("um_na_grade", False)),
+                                cobertura_pct=(float(vm["cobertura_pct"]) if vm.get("cobertura_pct") else None),
                                 jaw_x_segue=bool(vm.get("jaw_x_segue", True)))
         except ValueError as ex:
             raise ErroUsuario(str(ex)) from ex
