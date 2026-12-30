@@ -20,15 +20,20 @@ regimes:
         - {metrica: V, dose_pct: 5, valor: 30, peso: 3}
         - {metrica: Dmean, valor_pct: 6, peso: 2}
       Lung_{ipsi}:
-        # limite obrigatório (15%): alvo da otimização em 14% e peso alto, para o plano entregue ficar abaixo
-        - {metrica: V, dose_pct: 30, valor: 14, peso: 6}
-        - {metrica: V, dose_pct: 10, valor: 40, peso: 2}
+        # obrigatório em 15 frações: V16Gy < 15% (aceitável até 20%) e V4Gy < 50% (até 55%) — 40% e 10% da dose.
+        # Alvo da otimização um pouco abaixo e peso alto, para o plano entregue ficar dentro
+        - {metrica: V, dose_pct: 40, valor: 14.5, peso: 6}
+        - {metrica: V, dose_pct: 10, valor: 50, peso: 2}
       Lung_{contra}:
-        - {metrica: V, dose_pct: 10, valor: 10, peso: 2}
+        # obrigatório: V4Gy < 10%
+        - {metrica: V, dose_pct: 10, valor: 9, peso: 3}
         - {metrica: Dmean, valor_pct: 4, peso: 1}
       Breast_{contra}:
-        - {metrica: Dmean, valor_pct: 6, peso: 2}
-        - {metrica: V, dose_pct: 10, valor: 15, peso: 1}
+        # obrigatório: máxima < 5 Gy (12,5% da dose); quando a anatomia não deixa, reduzir ao máximo o volume
+        # com 3 Gy (7,5% da dose). Pesos altos: calibrado contra o plano de referência do serviço (mama direita)
+        - {metrica: Dmax, valor_pct: 10.5, peso: 40}
+        - {metrica: V, dose_pct: 7.5, valor: 1.7, peso: 10}
+        - {metrica: Dmean, valor_pct: 3.05, peso: 4}
       SpinalCord:
         - {metrica: Dmax, valor_pct: 20}
       Esophagus:

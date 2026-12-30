@@ -1014,7 +1014,8 @@ def _fazer_plano(s, gr: dict, sit: str, tec: str, pc: dict, rotulo: str | None =
             from tps.planejamento import modelos_plano as MP
             m_alvo, _ = _fsc_e_mama(gr)
             lado = MP.lateralidade(s.estruturas[(m_alvo or p0)["nome"]].mascara, s._corpo(), s.grade.x)
-            ini, fim = (295.0, 135.0) if lado == "E" else (225.0, 65.0)
+            # direita: 205° → 65° pelo 0 (como o plano de referência do serviço, 65° ↔ 205°); esquerda: espelho
+            ini, fim = (295.0, 155.0) if lado == "E" else (205.0, 65.0)
             s.campos_vmat(n_arcos=2, inicio=ini, fim=fim, alvo=conf)
         else:
             s.campos_vmat(n_arcos=1, alvo=conf)         # as passadas do método de alta qualidade saem na otimização
@@ -1056,10 +1057,20 @@ def _fazer_plano(s, gr: dict, sit: str, tec: str, pc: dict, rotulo: str | None =
         if sit == "mama":
             # mama: poupar pulmão/coração com arcos parciais pede fluência muito modulada — com 230 s ela não cabe
             # (alvo frio perto do pulmão); 380 s, faixa do alvo mais forte e auto-flash (o alvo chega à pele)
-            # testado e NÃO adotado: heterogeneidade de 4%, faixa 60 e 10 varreduras — D2 106,5 → 105,4%, mas o
-            # pulmão ipsilateral subiu de 14,5% para 16,1% (limite obrigatório de 15%) e o Dmax de 112 para 114%
-            op.update(tempo_entrega_s=float(pc.get("mama_tempo_entrega_s", 380.0)), peso_faixa=float(pc.get("mama_peso_faixa", 30.0)),
-                      flash_mm=12.0)
+            # calibrado contra o plano de referência do serviço (mama direita sem FSC, 40,05 Gy/15 fx):
+            #  - UM finais com a dose na grade do plano (o refino na grade grossa não vê pontos quentes pequenos):
+            #    Dmax 117% → 110%;
+            #  - cobertura por volume (faixa do alvo em 95% do PTV): a borda medial pode ceder, como no plano
+            #    manual, e a mama contralateral desce (máxima 10,7 → ~5,5 Gy; V3Gy ~2%);
+            #  - faixa do alvo com peso 80 e heterogeneidade de 5%: volume acima de 105% de 8 para ~3 cm³
+            op.update(tempo_entrega_s=float(pc.get("mama_tempo_entrega_s", 380.0)),
+                      peso_faixa=float(pc.get("mama_peso_faixa", 80.0)), flash_mm=12.0, um_na_grade=True,
+                      cobertura_pct=float(pc.get("mama_cobertura_pct", 95.0)))
+            op["heterogeneidade_pct"] = min(op["heterogeneidade_pct"], float(pc.get("mama_heterogeneidade_pct", 5.0)))
+            contra = sorted({o["estrutura"] for o in objs if o.get("tipo") != "alvo"
+                             and re.search(r"mama|breast", str(o.get("estrutura")), re.IGNORECASE)})
+            if contra:                                  # a mama contralateral pesa mais na redução automática
+                op["prioridades"] = {n: 4.0 for n in contra}
         if tentativa and "ponto quente" in corr and sit != "mama":    # a mama já sai com 2 passadas do arco parcial
             op["qualidade"] = "alta"
             if tentativa >= 2:
