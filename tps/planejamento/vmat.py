@@ -1417,7 +1417,7 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
                   dinamico: bool = True, folga: float = 0.35,
                   reduzir: list | None = None, nucleo: np.ndarray | None = None, razao_alvo: float = 1.055,
                   fator_reducao: float | None = None,
-                  aperto_queda: float = 1.0, peso_faixa: float = 3.0, metodo: str = "colunas", iter_nivel: int = 60, progressivo: bool = False, polimentos: int = 0, peso_tecido: float = 1.0, jaw_y_segue: bool = False, jaw_x_segue: bool = True, entrega: str = "continua", fator_tempo: float = 2.0, partida: str = "auto", tempo_entrega_s: float | None = None, largura_min_mm: float | None = None, reotimizar: bool = False, _so_sequenciar: bool = False, _diag: dict | None = None) -> ResultadoVMAT:
+                  aperto_queda: float = 1.0, peso_faixa: float = 3.0, metodo: str = "colunas", iter_nivel: int = 60, progressivo: bool = False, polimentos: int = 0, peso_tecido: float = 1.0, jaw_y_segue: bool = False, jaw_x_segue: bool = True, entrega: str = "continua", fator_tempo: float = 2.0, partida: str = "auto", tempo_entrega_s: float | None = None, largura_min_mm: float | None = None, reotimizar: bool = False, um_na_grade: bool = False, _so_sequenciar: bool = False, _diag: dict | None = None) -> ResultadoVMAT:
     """Otimiza os arcos do plano (campos com arco_fim/sentido). objetivos: imrt.Objetivo. evitar: [(nome, máscara,
     modo)]; flash_mm > 0 liga o auto-flash.
     reduzir: [(nome, máscara, peso)] — órgãos em que a dose é empurrada para o mais baixo possível (redução
@@ -2367,6 +2367,34 @@ def otimizar_vmat(plano: Plano, grade: calculo.GradeDose, doses_um: dict, objeti
                                                   np.abs(np.diff(Bcp[k], axis=0))).max()))
     etapas["percurso_max_mm"] = round(perc_max, 1)
     etapas["intervalos_com_um_no_piso"] = subiu
+    if um_na_grade and continua and gg is not grade:
+        # UM finais com a dose na grade do plano (cones completos): o refino trabalha na grade grossa, que não
+        # enxerga os pontos quentes pequenos na borda do alvo; a dose é linear nas UM, então este acerto é exato
+        cs_f = []
+        for k, arco in enumerate(arcos):
+            c, angs = arco["campo"], arco["angs"]
+            jx, jy = jaws[k]
+            JX = jawsx_cp(Acp, Bcp, k)
+            for j in range(len(angs) - 1):
+                d_ang = (angs[j + 1] - angs[j] + 180.0) % 360.0 - 180.0
+                cs_f.append(_campo_intervalo(c, f"{c.nome}#{j:03d}", angs[j], angs[j] + d_ang, Acp[k][j], Bcp[k][j],
+                                             Acp[k][j + 1], Bcp[k][j + 1], jx if JX is None else JX[j], jy, jy,
+                                             None if JX is None else JX[j + 1]))
+        Mf = np.empty((len(idx), len(cs_f)))
+        for j, cs in enumerate(cs_f):
+            if j % 15 == 0:
+                aviso(f"Calculando os intervalos na grade do plano… {j}/{len(cs_f)}")
+            Mf[:, j] = fx * calculo.dose_por_um(grade, [cs], colim, modelo, kernels, posicao,
+                                                permitir_demonstracao)[cs.nome].ravel()[idx]
+        etapas["fino_antes_das_um"] = round(float(custo(Mf @ w)[0]), 5)
+        pisos = np.concatenate([1.15 * piso_de_um(Acp[k], Bcp[k], a_["dtheta"], lim, jaws_cp(Acp, Bcp, k))
+                                for k, a_ in enumerate(arcos)])
+        bnds_w = [(float(max(lo_, p_)), float(max(hi_, p_))) for (lo_, hi_), p_ in zip(bnds_w, pisos)]
+        aviso("Acertando as UM com a dose na grade do plano…")
+        w = otimizar_um_exata(Mf, w, 300)
+        etapas["fino_depois_das_um"] = round(float(custo(Mf @ w)[0]), 5)
+        etapas["fino_D2/D98"] = round(float(I.homogeneidade((Mf @ w)[i_alvo0])[0]), 4)
+        del Mf
     if _diag is not None:
         _diag.update(Acp=Acp, Bcp=Bcp, w=w, hist=hist, etapas=etapas)
         if _diag.get("parar") == "dao":

@@ -3240,6 +3240,7 @@ class Sessao:
                                 tempo_entrega_s=None if vm.get("fator_tempo") else self._tempo_vmat(vm),
                                 partida=str(vm.get("partida") or "auto"),
                                 largura_min_mm=float(vm["largura_min_mm"]) if vm.get("largura_min_mm") else None,
+                                um_na_grade=bool(vm.get("um_na_grade", False)),
                                 jaw_x_segue=bool(vm.get("jaw_x_segue", True)))
         except ValueError as ex:
             raise ErroUsuario(str(ex)) from ex
