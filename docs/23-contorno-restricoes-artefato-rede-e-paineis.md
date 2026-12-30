@@ -42,7 +42,7 @@ hash do tratamento). Troca-se depois em Avaliação › Restrições › Conjunt
 
 | Conjunto | Fracionamento | Fonte |
 |---|---|---|
-| Mama 40 Gy / 15 fx | 2,6–2,75 Gy × 15–16 | FAST-Forward, braço de controle |
+| Mama 40 Gy / 15 fx | 2,6–2,75 Gy × 15–16 | Restrições do serviço (ver doc 25) |
 | Mama 26 Gy / 5 fx | 5,0–5,5 Gy × 5 | FAST-Forward |
 | Próstata 60 Gy / 20 fx | 2,9–3,1 Gy × 19–20 | CHHiP |
 | Próstata SBRT 36,25 Gy / 5 fx | 7,0–7,5 Gy × 5 | PACE-B |

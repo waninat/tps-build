@@ -794,7 +794,8 @@ def plano_automatico(sid: str, d: dict = Body(...), u: dict = Depends(usuario)):
         try:
             r = automacao.planejar_na_sessao(s, str(d.get("tecnica", "3D")), str(d.get("alvo", "")),
                                              float(d.get("dose_total") or 0), int(d.get("fracoes") or 0),
-                                             d.get("sitio") or None, str(d.get("rotulo") or "").strip() or None)
+                                             d.get("sitio") or None, str(d.get("rotulo") or "").strip() or None,
+                                             d.get("prioridade") or None)
         except ValueError as e:
             raise ErroUsuario(str(e)) from e
         finally:

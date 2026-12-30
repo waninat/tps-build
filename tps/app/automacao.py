@@ -49,6 +49,7 @@ PADRAO = {
               "tecnica_padrao": "VMAT",
               "tecnica_por_sitio": {"mama": "3D", "encefalo": "3D"},
               "variantes": ["3D", "VMAT"],       # um plano de cada técnica para o físico escolher ([] = por sítio)
+              "mama_prioridade": "mama_contra",  # VMAT de mama: mama_contra | pulmao (o que poupar mais)
               "tentativas": 3,                   # 1ª simples; as seguintes corrigem o que faltou (mais agressivas)
               "motor": "auto", "perfil": "tps", "parecer_claude": True},
 }
@@ -668,13 +669,16 @@ def sitio_para_plano(sit: str | None, sexo: str | None, dose_gy: float) -> str:
 
 
 def planejar_na_sessao(s, tecnica: str, alvo: str, dose_gy: float, fracoes: int, sitio: str | None = None,
-                       rotulo: str | None = None) -> dict:
+                       rotulo: str | None = None, prioridade: str | None = None) -> dict:
     """Plano automático de uma técnica (3D ou VMAT) na sessão aberta, sem o gatilho da aprovação: as mesmas
-    tentativas do plano automático dos casos. O plano fica na sessão, com a dose, para o físico avaliar."""
+    tentativas do plano automático dos casos. O plano fica na sessão, com a dose, para o físico avaliar.
+    prioridade (VMAT de mama): "mama_contra" ou "pulmao" — o que poupar mais quando não dá para os dois."""
     tecnica = "VMAT" if str(tecnica).upper().startswith("V") else "3D"
     if alvo not in s.estruturas:
         raise ValueError(f"Alvo {alvo} não existe")
     pc = config()["plano"]
+    if prioridade in ("mama_contra", "pulmao"):
+        pc = dict(pc, mama_prioridade=prioridade)
     if s.maquina is None:
         s.definir_maquina(pc["maquina"], pc.get("energia", "6MV"))
     pr = prescricao_do_nome(alvo) or {}
@@ -1006,6 +1010,11 @@ def _fazer_plano(s, gr: dict, sit: str, tec: str, pc: dict, rotulo: str | None =
         avisos.append(f"Sem modelo 3D para {sit}: feito em IMRT")
         tec = "IMRT"
     s.novo_plano(rotulo, p0["dose_gy"], p0["fracoes"], alvo, "media_alvo")
+    if sit == "mama":                                   # avaliado pelo conjunto de restrições do fracionamento
+        from tps.planejamento import restricoes as _R
+        sug = [c for c in _R.sugerir(p0["dose_gy"], p0["fracoes"], "Mama") if c.get("combina") and c.get("do_sitio")]
+        if sug:
+            s.definir_conjunto_de_restricoes(sug[0]["id"])
     conf = _uniao_alvos(s, gr)
     if conf != alvo:                                    # isocentro no centro do conjunto de alvos
         s.definir_isocentro(estrutura=conf)
@@ -1071,6 +1080,20 @@ def _fazer_plano(s, gr: dict, sit: str, tec: str, pc: dict, rotulo: str | None =
                              and re.search(r"mama|breast", str(o.get("estrutura")), re.IGNORECASE)})
             if contra:                                  # a mama contralateral pesa mais na redução automática
                 op["prioridades"] = {n: 4.0 for n in contra}
+            if str(pc.get("mama_prioridade", "mama_contra")) == "pulmao":
+                # prioridade ao pulmão (e ao ponto quente): mama contralateral com objetivos moderados, faixa do
+                # alvo normal e cobertura em 96%. No caso de referência: pulmão ipsilateral V16Gy 14,5% e V4Gy 47%,
+                # Dmax 109% — com a mama contralateral em 6,5 Gy de máxima e V3Gy ~6% (em vez de 5,5 Gy e ~2%)
+                rx0 = float(p0["dose_gy"])
+                objs[:] = [o for o in objs if o.get("estrutura") not in contra]
+                for n in contra:
+                    objs += [{"estrutura": n, "tipo": "max", "dose_gy": round(0.1124 * rx0, 2), "peso": 12.0},
+                             {"estrutura": n, "tipo": "dvh", "dose_gy": round(0.075 * rx0, 2), "volume_pct": 5.0, "peso": 3.0},
+                             {"estrutura": n, "tipo": "media", "dose_gy": round(0.0375 * rx0, 2), "peso": 2.0}]
+                op.update(peso_faixa=30.0, cobertura_pct=96.0)
+                avisos.append("Mama: prioridade ao pulmão (mama contralateral com objetivos moderados)")
+            else:
+                avisos.append("Mama: prioridade à mama contralateral")
         if tentativa and "ponto quente" in corr and sit != "mama":    # a mama já sai com 2 passadas do arco parcial
             op["qualidade"] = "alta"
             if tentativa >= 2:

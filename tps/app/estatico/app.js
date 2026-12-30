@@ -3389,7 +3389,10 @@ async function planoAutomatico(tec) {
       <label>Frações<input name="fx" type="number" step="1" value="${(rx && rx.fracoes) || pn.fx || 25}"></label></div>
     <label>Nome do plano<input name="rotulo" maxlength="16" value="${esc(nomeLivre((padrao || "PLANO").slice(0, 13) + "_" + (tec === "3D" ? "3D" : "VM")))}"></label>
     <label>Sítio<select name="sitio"><option value="">automático (pelo nome do alvo e do exame)</option>
-      ${["prostata", "reto", "pelve_ginecologica", "mama", "pulmao", "esofago", "encefalo", "cabeca_pescoco"].map(x => `<option>${x}</option>`).join("")}</select></label>`, { ok: "Planejar" });
+      ${["prostata", "reto", "pelve_ginecologica", "mama", "pulmao", "esofago", "encefalo", "cabeca_pescoco"].map(x => `<option>${x}</option>`).join("")}</select></label>
+    ${tec === "3D" ? "" : `<label>Em mama, se não der para poupar os dois, poupar mais<select name="prioridade">
+      <option value="mama_contra">a mama contralateral</option><option value="pulmao">o pulmão do lado tratado</option></select>
+      <span class="pequeno-txt">Só vale para VMAT de mama. O plano tenta poupar os dois; a escolha decide qual cede primeiro.</span></label>`}`, { ok: "Planejar" });
   let nomeMexido = false; $("#modal-corpo [name=rotulo]").oninput = () => { nomeMexido = true; };
   $("#modal-corpo [name=alvo]").addEventListener("change", (ev) => { if (!nomeMexido) $("#modal-corpo [name=rotulo]").value = nomeLivre(ev.target.value.slice(0, 13) + "_" + (tec === "3D" ? "3D" : "VM")); });
   $("#modal-corpo [name=alvo]").onchange = (ev) => { const q = noNome(ev.target.value); if (q) { $("#modal-corpo [name=dose]").value = q.dose; $("#modal-corpo [name=fx]").value = q.fx; } };
@@ -3400,7 +3403,7 @@ async function planoAutomatico(tec) {
   if (usados.has(v.rotulo.trim())) throw new Error(`Já existe um plano chamado ${v.rotulo.trim()}: escolha outro nome`);
   const t = acompanharProgresso();
   let res;
-  try { res = await api("POST", `/api/${E.sid}/plano_automatico`, { tecnica: tec, alvo: v.alvo, dose_total: +v.dose, fracoes: +v.fx, sitio: v.sitio || null, rotulo: v.rotulo.trim() },
+  try { res = await api("POST", `/api/${E.sid}/plano_automatico`, { tecnica: tec, alvo: v.alvo, dose_total: +v.dose, fracoes: +v.fx, sitio: v.sitio || null, rotulo: v.rotulo.trim(), prioridade: v.prioridade || null },
     `Plano ${tec} automático (pode levar vários minutos)…`); } finally { clearInterval(t); }
   E.campoSel = null; E.dvh = null; E.sobre = {};
   atualizar(res.resumo); preencherPrescricao(E.resumo); desenharTudo(); abaEsquerda("campos");
